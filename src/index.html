@@ -476,8 +476,15 @@
 
   .pause-pill { display: none; position: absolute; bottom: 58px; left: 50%; transform: translateX(-50%); padding: 5px 13px; border-radius: 999px; background: var(--acc); color: var(--acc-ink); font-size: 11px; font-weight: 800; cursor: pointer; z-index: 5; box-shadow: 0 6px 18px rgba(0,0,0,0.5); }
   .pause-pill.show { display: block; }
-  .emote-tray { display: none; padding: 8px 10px; border-top: 1px solid var(--line); background: var(--panel-card); gap: 6px; flex-wrap: wrap; max-height: 125px; overflow-y: auto; }
+  .emote-tray { display: none; flex-direction: column; gap: 6px; padding: 8px 10px; border-top: 1px solid var(--line); background: var(--panel-solid); max-height: 210px; }
   .emote-tray.open { display: flex; }
+  .emote-picker-head { display: flex; gap: 6px; align-items: center; }
+  .emote-picker-search { flex: 1; background: var(--panel-card); border: 1px solid var(--line); border-radius: 7px; padding: 4px 8px; color: var(--ink); font-size: 11.5px; outline: none; }
+  .emote-picker-search:focus { border-color: var(--acc-ring); }
+  .emote-picker-tabs { display: flex; gap: 4px; }
+  .ep-tab { border: 1px solid var(--line); background: var(--panel-card); color: var(--dim); font-size: 10.5px; font-weight: 650; padding: 3px 7px; border-radius: 6px; cursor: pointer; }
+  .ep-tab.active, .ep-tab:hover { color: var(--ink); border-color: var(--acc-ring); background: var(--acc-soft); }
+  .emote-picker-grid { display: flex; flex-wrap: wrap; gap: 5px; overflow-y: auto; scrollbar-width: thin; max-height: 150px; }
   .emote-btn { border: 1px solid var(--line); background: var(--panel-card); border-radius: 8px; padding: 3px 7px; cursor: pointer; display: flex; align-items: center; gap: 5px; color: var(--dim); font-size: 11px; }
   .emote-btn:hover { border-color: var(--acc-ring); color: var(--ink); }
   .chat-compose { padding: 9px 10px; border-top: 1px solid var(--line); display: flex; gap: 6px; }
@@ -778,11 +785,21 @@
               <div class="poll-banner" id="pollBanner"></div>
               <div class="chat-messages" id="chatMessagesPrimary"></div>
               <button class="pause-pill" id="pausePillPrimary">Chat paused — Jump to bottom</button>
-              <div class="emote-tray" id="emoteTray"></div>
+              <div class="emote-tray" id="emoteTray">
+                <div class="emote-picker-head">
+                  <input class="emote-picker-search" id="emoteSearchInput" placeholder="Search emotes..." />
+                  <div class="emote-picker-tabs" id="emotePickerTabs">
+                    <button class="ep-tab active" data-eptab="all">All</button>
+                    <button class="ep-tab" data-eptab="channel">Channel</button>
+                    <button class="ep-tab" data-eptab="global">Global</button>
+                    <button class="ep-tab" data-eptab="recent">Recent</button>
+                  </div>
+                </div>
+                <div class="emote-picker-grid" id="emotePickerGrid"></div>
+              </div>
               <div class="reply-compose-bar" id="replyComposeBar"><span id="replyComposeText"></span><button class="icon-btn" id="btnCancelReply" style="height:22px;">✕</button></div>
               <div class="chat-compose">
-                <button class="icon-btn" id="btnEmotePicker">7TV</button>
-                <button class="icon-btn" id="btnEmoteWheel" title="Radial Emote Wheel (Alt+E)">Wheel</button>
+                <button class="icon-btn" id="btnEmotePicker" title="Emote Picker (Alt+E)">Emotes</button>
                 <input id="chatInput" placeholder="Send message (Tab completes @user & emotes)..." />
                 <button class="btn-acc" id="btnSendChat">Send</button>
               </div>
@@ -1140,6 +1157,11 @@
     sponsorBlock: true,
     rydEnabled: true,
     emoteMap: new Map(),
+    channelEmotes: new Set(),
+    globalEmotes: new Set(),
+    recentEmotes: JSON.parse(localStorage.getItem('ss_recent_emotes_v1') || '[]'),
+    emoteTab: 'all',
+    emoteSearch: '',
     primaryPaused: false,
     ytWebviewLoaded: false,
     appVersion: '2.1.0',
@@ -1543,9 +1565,9 @@
         fetch('https://api.betterttv.net/3/cached/emotes/global').then(r => r.json()).catch(() => []),
         fetch('https://api.frankerfacez.com/v1/set/global').then(r => r.json()).catch(() => null)
       ]);
-      (stvRes?.emotes || []).forEach(e => state.emoteMap.set(e.name, `https://cdn.7tv.app/emote/${e.id}/2x.webp`));
-      if (Array.isArray(bttvRes)) bttvRes.forEach(e => { if (!state.emoteMap.has(e.code)) state.emoteMap.set(e.code, `https://cdn.betterttv.net/emote/${e.id}/2x`); });
-      if (ffzRes?.sets) Object.values(ffzRes.sets).forEach(set => (set.emoticons || []).forEach(e => { const u = e.urls?.['2'] || e.urls?.['1']; if (u && !state.emoteMap.has(e.name)) state.emoteMap.set(e.name, u.startsWith('http') ? u : `https:${u}`); }));
+      (stvRes?.emotes || []).forEach(e => { state.emoteMap.set(e.name, `https://cdn.7tv.app/emote/${e.id}/2x.webp`); state.globalEmotes.add(e.name); });
+      if (Array.isArray(bttvRes)) bttvRes.forEach(e => { if (!state.emoteMap.has(e.code)) { state.emoteMap.set(e.code, `https://cdn.betterttv.net/emote/${e.id}/2x`); state.globalEmotes.add(e.code); } });
+      if (ffzRes?.sets) Object.values(ffzRes.sets).forEach(set => (set.emoticons || []).forEach(e => { const u = e.urls?.['2'] || e.urls?.['1']; if (u && !state.emoteMap.has(e.name)) { state.emoteMap.set(e.name, u.startsWith('http') ? u : `https:${u}`); state.globalEmotes.add(e.name); } }));
       renderEmoteTray();
     } catch (_e) {}
   }
@@ -1559,74 +1581,65 @@
         fetch(`https://api.frankerfacez.com/v1/room/id/${roomId}`).then(r => r.json()).catch(() => null)
       ]);
       let added = 0;
-      (stv?.emote_set?.emotes || []).forEach(e => { state.emoteMap.set(e.name, `https://cdn.7tv.app/emote/${e.id}/2x.webp`); added++; });
-      [...(bttv?.channelEmotes || []), ...(bttv?.sharedEmotes || [])].forEach(e => { if (!state.emoteMap.has(e.code)) { state.emoteMap.set(e.code, `https://cdn.betterttv.net/emote/${e.id}/2x`); added++; } });
-      if (ffz?.sets) Object.values(ffz.sets).forEach(set => (set.emoticons || []).forEach(e => { const u = e.urls?.['2'] || e.urls?.['1']; if (u && !state.emoteMap.has(e.name)) { state.emoteMap.set(e.name, u.startsWith('http') ? u : `https:${u}`); added++; } }));
+      (stv?.emote_set?.emotes || []).forEach(e => { state.emoteMap.set(e.name, `https://cdn.7tv.app/emote/${e.id}/2x.webp`); state.channelEmotes.add(e.name); added++; });
+      [...(bttv?.channelEmotes || []), ...(bttv?.sharedEmotes || [])].forEach(e => { if (!state.emoteMap.has(e.code)) { state.emoteMap.set(e.code, `https://cdn.betterttv.net/emote/${e.id}/2x`); state.channelEmotes.add(e.code); added++; } });
+      if (ffz?.sets) Object.values(ffz.sets).forEach(set => (set.emoticons || []).forEach(e => { const u = e.urls?.['2'] || e.urls?.['1']; if (u && !state.emoteMap.has(e.name)) { state.emoteMap.set(e.name, u.startsWith('http') ? u : `https:${u}`); state.channelEmotes.add(e.name); added++; } }));
       if (added > 0) { appendSysMsg(targetBox, `Synced ${added} channel 7TV/BTTV/FFZ emotes.`); renderEmoteTray(); }
     } catch (_e) {}
   }
 
   function renderEmoteTray() {
-    const tray = document.getElementById('emoteTray');
-    const sample = Array.from(state.emoteMap.entries()).slice(0, 56);
-    tray.innerHTML = sample.map(([code, url]) => `<button class="emote-btn" data-code="${code}" title="Click: insert • Right-click: pin to Emote Wheel"><img src="${url}" height="18" loading="lazy"><span>${code}</span></button>`).join('');
-    tray.querySelectorAll('.emote-btn').forEach(b => {
-      b.onclick = () => { const inp = document.getElementById('chatInput'); inp.value = `${inp.value} ${b.dataset.code}`.trim() + ' '; inp.focus(); };
-      b.oncontextmenu = (e) => {
-        e.preventDefault();
+    const grid = document.getElementById('emotePickerGrid');
+    if (!grid) return;
+    const q = (state.emoteSearch || '').toLowerCase();
+    let entries = [];
+    if (state.emoteTab === 'recent') {
+      entries = state.recentEmotes.map(c => [c, state.emoteMap.get(c)]).filter(([, u]) => Boolean(u));
+    } else if (state.emoteTab === 'channel') {
+      entries = Array.from(state.emoteMap.entries()).filter(([c]) => state.channelEmotes.has(c));
+    } else if (state.emoteTab === 'global') {
+      entries = Array.from(state.emoteMap.entries()).filter(([c]) => state.globalEmotes.has(c));
+    } else {
+      entries = Array.from(state.emoteMap.entries());
+    }
+    if (q) entries = entries.filter(([c]) => c.toLowerCase().includes(q));
+    const list = entries.slice(0, 140);
+    grid.innerHTML = list.length
+      ? list.map(([code, url]) => `<button class="emote-btn" data-code="${code}" title="${code} (Click: insert • Shift+Click: send)"><img src="${url}" height="20" loading="lazy"><span>${code}</span></button>`).join('')
+      : `<span style="font-size:11px;color:var(--faint);padding:4px;">No emotes found</span>`;
+    grid.querySelectorAll('.emote-btn').forEach(b => {
+      b.onclick = (e) => {
         const code = b.dataset.code;
-        wheelEmotes = [code, ...wheelEmotes.filter(x => x !== code)].slice(0, 8);
-        saveWheelEmotes();
-        showToast('Emote Wheel', `Added ${code} to radial wheel`);
-      };
-    });
-  }
-
-  function renderEmoteWheel() {
-    const wheel = document.getElementById('emoteWheel');
-    wheel.querySelectorAll('.wheel-slot').forEach(el => el.remove());
-    const centerName = document.getElementById('wheelCenterName');
-    centerName.textContent = 'Emote Wheel';
-
-    const slots = wheelEmotes.slice(0, 8);
-    const r = 102;
-    const cx = 140;
-    const cy = 140;
-
-    slots.forEach((code, idx) => {
-      const angle = (idx / Math.max(slots.length, 1)) * Math.PI * 2 - Math.PI / 2;
-      const x = cx + Math.cos(angle) * r;
-      const y = cy + Math.sin(angle) * r;
-      const btn = document.createElement('button');
-      btn.className = 'wheel-slot';
-      btn.style.left = `${x}px`;
-      btn.style.top = `${y}px`;
-      const imgUrl = state.emoteMap.get(code);
-      btn.innerHTML = `${imgUrl ? `<img src="${imgUrl}" alt="${code}">` : ''}<span>${code}</span>`;
-      btn.onmouseenter = () => { centerName.textContent = code; };
-      btn.onclick = (e) => {
-        e.stopPropagation();
+        state.recentEmotes = [code, ...state.recentEmotes.filter(x => x !== code)].slice(0, 24);
+        localStorage.setItem('ss_recent_emotes_v1', JSON.stringify(state.recentEmotes));
         const inp = document.getElementById('chatInput');
         inp.value = `${inp.value} ${code}`.trim() + ' ';
-        closeEmoteWheel();
         if (e.shiftKey) sendChatMessage('primary');
         else inp.focus();
       };
-      wheel.appendChild(btn);
     });
   }
 
+  document.getElementById('emoteSearchInput').oninput = (e) => {
+    state.emoteSearch = e.target.value.trim();
+    renderEmoteTray();
+  };
+  document.querySelectorAll('#emotePickerTabs .ep-tab').forEach(tab => {
+    tab.onclick = () => {
+      state.emoteTab = tab.dataset.eptab;
+      document.querySelectorAll('#emotePickerTabs .ep-tab').forEach(t => t.classList.toggle('active', t === tab));
+      renderEmoteTray();
+    };
+  });
+
   function openEmoteWheel() {
-    renderEmoteWheel();
-    document.getElementById('emoteWheelBackdrop').classList.add('open');
+    const tray = document.getElementById('emoteTray');
+    tray.classList.toggle('open');
+    if (tray.classList.contains('open')) document.getElementById('emoteSearchInput').focus();
   }
   function closeEmoteWheel() {
-    document.getElementById('emoteWheelBackdrop').classList.remove('open');
+    document.getElementById('emoteTray').classList.remove('open');
   }
-  document.getElementById('btnEmoteWheel').onclick = openEmoteWheel;
-  document.getElementById('emoteWheelBackdrop').onclick = (e) => {
-    if (e.target.id === 'emoteWheelBackdrop') closeEmoteWheel();
-  };
 
   // ---------- Live Twitch IRC + Chatterino Power-Ups ----------
   function connectIrcPane(which, channel) {
