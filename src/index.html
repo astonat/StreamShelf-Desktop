@@ -563,6 +563,15 @@
 
   .update-progress-track { width: 100%; height: 6px; border-radius: 999px; background: rgba(255,255,255,0.12); overflow: hidden; margin-top: 6px; }
   .update-progress-fill { height: 100%; width: 0%; background: var(--acc); transition: width 0.2s; }
+
+  /* ================= LIVE POLLS & PREDICTIONS OVERLAY ================= */
+  .poll-banner { display: none; flex-direction: column; gap: 5px; padding: 8px 10px; border-bottom: 1px solid var(--line); background: var(--acc-soft); font-size: 11.5px; }
+  .poll-banner.open { display: flex; }
+  .poll-title { font-weight: 750; color: var(--ink); display: flex; justify-content: space-between; align-items: center; gap: 6px; }
+  .poll-choice { display: flex; flex-direction: column; gap: 2px; }
+  .poll-choice-row { display: flex; justify-content: space-between; font-size: 11px; color: var(--ink2); }
+  .poll-bar-bg { width: 100%; height: 4px; border-radius: 999px; background: rgba(255,255,255,0.12); overflow: hidden; }
+  .poll-bar-fill { height: 100%; background: var(--acc); transition: width 0.25s; }
 </style>
 </head>
 <body data-theme="oled">
@@ -706,6 +715,7 @@
                 <button class="mini-dock-btn" id="btnAudioOnly" title="Audio-Only Low-Bandwidth Mode (Alt HLS)">Audio Only</button>
                 <button class="mini-dock-btn" id="btnPip" title="Picture-in-Picture (Alt HLS)">PiP</button>
                 <button class="mini-dock-btn" id="btnShot" title="Capture Frame PNG (Alt HLS)">Snap</button>
+                <button class="mini-dock-btn" id="btnClipStream" title="Record 15s Instant Clip (Shift+Click: Twitch Clip)">Clip</button>
                 <button class="mini-dock-btn" id="btnNextQueue" style="display:none;">Next ▶</button>
                 <button class="mini-dock-btn" id="btnReloadPlayer">↻</button>
                 <button class="mini-dock-btn danger" id="btnCloseStream">✕ Close</button>
@@ -765,6 +775,7 @@
                 <span><strong id="primaryChanLabel">#none</strong> • <span class="irc-status" id="ircStatusPrimary">Idle</span></span>
                 <span style="font-family:var(--mono);color:var(--acc2);font-size:10.5px;" id="ptsStripLabel">Auto-Claim ON</span>
               </div>
+              <div class="poll-banner" id="pollBanner"></div>
               <div class="chat-messages" id="chatMessagesPrimary"></div>
               <button class="pause-pill" id="pausePillPrimary">Chat paused — Jump to bottom</button>
               <div class="emote-tray" id="emoteTray"></div>
@@ -1023,13 +1034,26 @@
   }
 
   const updaterPrefs = {
-    repo: '',
+    repo: 'astonat/StreamShelf-Desktop',
     autoCheck: true,
     ...JSON.parse(localStorage.getItem('ss_updater_prefs') || '{}')
   };
+  if (!updaterPrefs.repo) updaterPrefs.repo = 'astonat/StreamShelf-Desktop';
   function saveUpdaterPrefs() {
     localStorage.setItem('ss_updater_prefs', JSON.stringify(updaterPrefs));
   }
+
+  let layoutPresets = [];
+  try {
+    const savedPresets = JSON.parse(localStorage.getItem('ss_layout_presets_v1') || '[]');
+    if (Array.isArray(savedPresets)) layoutPresets = savedPresets;
+  } catch (_e) {}
+  function saveLayoutPresets() {
+    localStorage.setItem('ss_layout_presets_v1', JSON.stringify(layoutPresets));
+  }
+
+  let discordRpcEnabled = localStorage.getItem('ss_discord_rpc') === '1';
+  let globalHotkeysEnabled = localStorage.getItem('ss_global_hotkeys') !== '0';
 
   let wheelEmotes = ['KEKW', 'LULW', 'Pog', 'Sadge', 'OMEGALUL', 'PepeHands', 'EZ', 'Clap'];
   try {
@@ -1264,6 +1288,27 @@
       if (window.streamShelfBridge.getAppVersion) {
         state.appVersion = await window.streamShelfBridge.getAppVersion();
       }
+      if (window.streamShelfBridge.setDiscordRpcEnabled) {
+        await window.streamShelfBridge.setDiscordRpcEnabled(discordRpcEnabled);
+      }
+      if (window.streamShelfBridge.setGlobalHotkeys) {
+        await window.streamShelfBridge.setGlobalHotkeys(globalHotkeysEnabled);
+      }
+      if (window.streamShelfBridge.onHotkeyAction) {
+        window.streamShelfBridge.onHotkeyAction((action) => {
+          if (action === 'play-pause' && activeVideoEl) {
+            if (activeVideoEl.paused) activeVideoEl.play().catch(() => {});
+            else activeVideoEl.pause();
+          } else if (action === 'mute' && activeVideoEl) {
+            activeVideoEl.muted = !activeVideoEl.muted;
+            showToast(activeVideoEl.muted ? 'Muted' : 'Unmuted');
+          } else if (action === 'next') {
+            playNextInQueue();
+          } else if (action === 'boost') {
+            document.getElementById('btnAudioBoost')?.click();
+          }
+        });
+      }
       if (window.streamShelfBridge.onUpdateProgress) {
         window.streamShelfBridge.onUpdateProgress((p) => {
           state.updateProgress = p;
@@ -1448,9 +1493,39 @@
       `).join('');
     }
 
+    // 4. Saved Multi-View Presets
+    if (layoutPresets.length > 0) {
+      html += `<div class="sb-section-label"><span>Layout Presets</span><span>${layoutPresets.length}</span></div>`;
+      html += layoutPresets.map((p, idx) => `
+        <div class="sb-row" data-presetidx="${idx}" title="${p.name} (${p.multiLayout}x)">
+          <div class="sb-info"><div class="sb-name">${p.name}</div><div class="sb-game">${p.multiLayout}x • ${p.items.map(i => i.channel || i.displayName).join(', ')}</div></div>
+          <button class="q-x" data-rmpreset="${idx}" title="Delete Preset" style="background:transparent;border:none;color:var(--faint);cursor:pointer;font-size:13px;">×</button>
+        </div>
+      `).join('');
+    }
+
     list.innerHTML = html;
     const pool = [...state.directory.followed, ...state.favoritesData, ...state.directory.topViewed];
     list.querySelectorAll('.sb-row').forEach(row => {
+      if (row.dataset.presetidx !== undefined) {
+        row.onclick = (e) => {
+          if (e.target.dataset.rmpreset !== undefined) {
+            e.stopPropagation();
+            layoutPresets.splice(Number(e.target.dataset.rmpreset), 1);
+            saveLayoutPresets();
+            renderSidebar();
+            return;
+          }
+          const preset = layoutPresets[Number(row.dataset.presetidx)];
+          if (!preset || !preset.items?.length) return;
+          state.queue = preset.items.map(it => ({ ...it }));
+          state.multiLayout = preset.multiLayout || 1;
+          document.querySelectorAll('.layout-switcher .lay-btn').forEach(b => b.classList.toggle('active', Number(b.dataset.layout) === state.multiLayout));
+          playTheaterItem(state.queue[0]);
+          showToast('Preset Loaded', preset.name);
+        };
+        return;
+      }
       row.onclick = (e) => {
         const ch = row.dataset.sbch;
         const found = pool.find(x => x.channel.toLowerCase() === ch.toLowerCase()) || { id: ch, platform: 'twitch', channel: ch, displayName: ch, title: `${ch} Live`, category: 'Twitch', viewers: 'LIVE' };
@@ -1585,7 +1660,10 @@
       ws.send(`JOIN #${cleanCh}`);
       statusEl.textContent = state.auth.twitch.loggedIn ? `Live (${state.auth.twitch.username})` : 'Read-Only';
       appendSysMsg(box, `Joined #${cleanCh}`);
-      if (!isSec) setTimeout(runPurpleTvAutoClaim, 2500);
+      if (!isSec) {
+        setTimeout(runPurpleTvAutoClaim, 2500);
+        setTimeout(() => refreshPollsAndPredictions(cleanCh), 1200);
+      }
     };
 
     ws.onmessage = (ev) => {
@@ -1987,6 +2065,7 @@
     document.getElementById('btnRydStats').style.display = 'none';
     const vis = getVisibleChatChannels();
     if (!vis.includes(state.activeChatChannel)) { state.activeChatChannel = vis[0] || ''; connectIrcPane('primary', state.activeChatChannel); }
+    window.streamShelfBridge?.updateDiscordActivity(null);
     renderQueueBar(); renderChatTabs(); renderSidebar();
   }
   function playNextInQueue() {
@@ -2008,7 +2087,20 @@
     bar.innerHTML = `<span class="queue-label">Queue (${state.queue.length}):</span>` + state.queue.map(item => {
       const isCur = state.currentItem && state.currentItem.platform === item.platform && state.currentItem.id === item.id;
       return `<div class="q-pill ${isCur ? 'active' : ''}" data-qp="${item.platform}" data-qid="${item.id}"><span class="q-dot"></span><span>${isCur ? '▶ ' : ''}${item.displayName || item.channel}</span><button class="q-x" data-qrmp="${item.platform}" data-qrmid="${item.id}" title="Remove">×</button></div>`;
-    }).join('');
+    }).join('') + `<button class="hud-chip" id="btnSavePreset" style="height:24px;font-size:10.5px;padding:0 9px;margin-left:auto;" title="Save current queue & layout as a 1-click preset">+ Save Preset</button>`;
+    document.getElementById('btnSavePreset').onclick = () => {
+      const names = state.queue.map(q => q.displayName || q.channel).slice(0, 3).join(' + ');
+      const presetName = `${state.multiLayout}x: ${names}`;
+      layoutPresets.unshift({
+        name: presetName,
+        multiLayout: state.multiLayout,
+        items: state.queue.map(q => ({ id: q.id, platform: q.platform, channel: q.channel, displayName: q.displayName, title: q.title, category: q.category, viewers: q.viewers }))
+      });
+      if (layoutPresets.length > 12) layoutPresets.pop();
+      saveLayoutPresets();
+      renderSidebar();
+      showToast('Layout Preset Saved', presetName);
+    };
     bar.querySelectorAll('.q-pill').forEach(el => {
       el.onclick = (e) => {
         if (e.target.dataset.qrmid) { e.stopPropagation(); removeFromQueue(e.target.dataset.qrmp, e.target.dataset.qrmid); return; }
@@ -2033,6 +2125,11 @@
       state.activeEngine = item.type === 'vod' || item.type === 'clip' ? 'embed' : (netPrefs.defaultTwitchEngine || 'hls');
     } else state.activeEngine = 'webview';
     renderQueueBar(); renderChatTabs(); renderSidebar(); switchTab('theater');
+    window.streamShelfBridge?.updateDiscordActivity({
+      details: `${item.displayName || item.channel} — ${item.category || 'Live'}`,
+      state: item.title || 'Watching on StreamShelf',
+      startTimestamp: Date.now()
+    });
     if (state.multiLayout > 1) renderMultiView();
     else mountSinglePlayer(item, state.activeEngine);
   }
@@ -2115,6 +2212,96 @@
       showToast('Screenshot Saved', `${c.width}×${c.height} PNG`);
     } catch (_e) { showToast('Screenshot Blocked', 'Stream CORS prevented capture'); }
   };
+
+  let activeClipRecorder = null;
+  let activeClipTimer = null;
+  document.getElementById('btnClipStream').onclick = (e) => {
+    const ch = state.currentItem?.channel || state.activeChatChannel || 'stream';
+    if (e.shiftKey && state.currentItem?.platform === 'twitch') {
+      window.streamShelfBridge?.openExternal(`https://clips.twitch.tv/create`);
+      return;
+    }
+    if (activeClipRecorder && activeClipRecorder.state === 'recording') {
+      clearTimeout(activeClipTimer);
+      activeClipRecorder.stop();
+      return;
+    }
+    if (!activeVideoEl || typeof activeVideoEl.captureStream !== 'function') {
+      showToast('Instant Clip', 'Use 1. Alt HLS engine (or Shift+Click for Twitch Clip)');
+      return;
+    }
+    try {
+      const stream = activeVideoEl.captureStream();
+      const chunks = [];
+      const rec = new MediaRecorder(stream, { mimeType: 'video/webm' });
+      activeClipRecorder = rec;
+      const btn = document.getElementById('btnClipStream');
+      btn.classList.add('active');
+      btn.textContent = 'Rec...';
+      rec.ondataavailable = (ev) => { if (ev.data && ev.data.size > 0) chunks.push(ev.data); };
+      rec.onstop = () => {
+        btn.classList.remove('active');
+        btn.textContent = 'Clip';
+        activeClipRecorder = null;
+        if (chunks.length === 0) return;
+        const blob = new Blob(chunks, { type: 'video/webm' });
+        const url = URL.createObjectURL(blob);
+        const a = document.createElement('a');
+        a.href = url;
+        a.download = `StreamShelf-Clip-${ch}-${Date.now()}.webm`;
+        a.click();
+        setTimeout(() => URL.revokeObjectURL(url), 5000);
+        showToast('Instant Clip Saved', `${ch} (.webm)`);
+      };
+      rec.start(500);
+      showToast('Recording 15s Clip', 'Click Clip again to stop early');
+      activeClipTimer = setTimeout(() => { if (rec.state === 'recording') rec.stop(); }, 15000);
+    } catch (_err) {
+      showToast('Clip Unavailable', 'Stream CORS blocked capture — Shift+Click for Twitch Clip');
+    }
+  };
+
+  // ---------- Live Chat Polls & Predictions Overlay ----------
+  async function refreshPollsAndPredictions(channel) {
+    const banner = document.getElementById('pollBanner');
+    if (!banner) return;
+    const ch = (channel || state.activeChatChannel || '').toLowerCase();
+    if (!ch || !window.streamShelfBridge?.getPollsAndPredictions) {
+      banner.classList.remove('open');
+      return;
+    }
+    const res = await window.streamShelfBridge.getPollsAndPredictions(ch);
+    const poll = res?.poll;
+    const pred = res?.prediction;
+    if (poll && poll.choices?.length && poll.status === 'ACTIVE') {
+      const total = poll.choices.reduce((acc, c) => acc + Number(c.votes?.total || 0), 0) || 1;
+      banner.innerHTML = `
+        <div class="poll-title"><span>POLL: ${poll.title}</span><span style="font-family:var(--mono);font-size:10px;color:var(--acc2);">${total.toLocaleString()} votes</span></div>
+        ${poll.choices.slice(0, 4).map(c => {
+          const v = Number(c.votes?.total || 0);
+          const pct = Math.round((v / total) * 100);
+          return `<div class="poll-choice"><div class="poll-choice-row"><span>${c.title}</span><span style="font-family:var(--mono);">${pct}%</span></div><div class="poll-bar-bg"><div class="poll-bar-fill" style="width:${pct}%"></div></div></div>`;
+        }).join('')}
+      `;
+      banner.classList.add('open');
+      return;
+    }
+    if (pred && pred.outcomes?.length && pred.status === 'ACTIVE') {
+      const totalPts = pred.outcomes.reduce((acc, o) => acc + Number(o.totalPoints || 0), 0) || 1;
+      banner.innerHTML = `
+        <div class="poll-title"><span>PREDICTION: ${pred.title}</span><span style="font-family:var(--mono);font-size:10px;color:var(--acc2);">${totalPts.toLocaleString()} pts</span></div>
+        ${pred.outcomes.slice(0, 2).map(o => {
+          const pts = Number(o.totalPoints || 0);
+          const pct = Math.round((pts / totalPts) * 100);
+          return `<div class="poll-choice"><div class="poll-choice-row"><span>${o.title}</span><span style="font-family:var(--mono);">${pct}% (${pts.toLocaleString()})</span></div><div class="poll-bar-bg"><div class="poll-bar-fill" style="width:${pct}%"></div></div></div>`;
+        }).join('')}
+      `;
+      banner.classList.add('open');
+      return;
+    }
+    banner.classList.remove('open');
+  }
+  setInterval(() => { if (state.activeChatChannel) refreshPollsAndPredictions(state.activeChatChannel); }, 20000);
 
   // ---------- VODs & Clips Slide-Over Drawer ----------
   document.getElementById('btnVodsClips').onclick = async () => {
@@ -2795,6 +2982,7 @@
       body.innerHTML = `
         <div class="setting-row"><div><strong>Twitch Account</strong><div style="font-size:12px;color:var(--dim);">${state.auth.twitch.loggedIn ? `Signed in as <strong>${state.auth.twitch.username}</strong> (${state.directory.followed.length} followed live)` : 'Sign in for Followed live channels, IRC chat, Auto-Claim & Mod tools'}</div></div>${state.auth.twitch.loggedIn ? `<button class="hud-chip" id="btnLogoutTwitch">Sign Out</button>` : `<button class="btn-acc" id="btnLoginTwitch">Sign In to Twitch</button>`}</div>
         <div class="setting-row"><div><strong>YouTube / Google Account</strong><div style="font-size:12px;color:var(--dim);">${state.auth.youtube.loggedIn ? 'Signed in ✓ — Home & Subscriptions unlocked' : 'Sign in via popup or Cookie Import below'}</div></div>${state.auth.youtube.loggedIn ? `<button class="hud-chip" id="btnLogoutYt">Sign Out</button>` : `<button class="btn-acc" id="btnLoginYt">Sign In Popup</button>`}</div>
+        <div class="setting-row"><div><strong>Discord Rich Presence</strong><div style="font-size:12px;color:var(--dim);">Show active stream & category on your Discord profile</div></div>${bxSwitch('chkDiscordRpc', discordRpcEnabled)}</div>
         <div style="padding:12px 13px;border-radius:12px;border:1px solid var(--line-strong);background:var(--panel-card);display:flex;flex-direction:column;gap:8px;">
           <strong style="font-size:13px;">YouTube 1-Click Cookie Import</strong>
           <div style="font-size:11.5px;color:var(--dim);">Paste Cookie-Editor JSON or DevTools <code>Cookie:</code> header from Chrome/Brave while logged into youtube.com:</div>
@@ -2806,6 +2994,18 @@
       document.getElementById('btnLogoutTwitch')?.addEventListener('click', async () => { await window.streamShelfBridge?.logout('twitch'); renderSettingsSection('accounts'); });
       document.getElementById('btnLoginYt')?.addEventListener('click', async () => { await window.streamShelfBridge?.login('youtube'); renderSettingsSection('accounts'); });
       document.getElementById('btnLogoutYt')?.addEventListener('click', async () => { await window.streamShelfBridge?.logout('youtube'); renderSettingsSection('accounts'); });
+      document.getElementById('chkDiscordRpc')?.addEventListener('change', async (e) => {
+        discordRpcEnabled = e.target.checked;
+        localStorage.setItem('ss_discord_rpc', discordRpcEnabled ? '1' : '0');
+        await window.streamShelfBridge?.setDiscordRpcEnabled(discordRpcEnabled);
+        if (discordRpcEnabled && state.currentItem) {
+          window.streamShelfBridge?.updateDiscordActivity({
+            details: `${state.currentItem.displayName || state.currentItem.channel} — ${state.currentItem.category || 'Live'}`,
+            state: state.currentItem.title || 'Watching on StreamShelf',
+            startTimestamp: Date.now()
+          });
+        }
+      });
       document.getElementById('btnImportYtCookies')?.addEventListener('click', async () => {
         const res = await window.streamShelfBridge?.importYouTubeCookies(document.getElementById('ytCookieInput').value);
         document.getElementById('ytImportMsg').textContent = res?.ok ? `Imported ${res.imported} cookies — signed in!` : (res?.error || 'Could not detect YouTube login cookies.');
@@ -3015,9 +3215,19 @@
         ['Esc', 'Close Active Modal / Drawer / Reply'],
         ['Chat Tab', 'Autocomplete @username or 7TV/BTTV/FFZ Emote'],
         ['Chat ↑ / ↓', 'Recall Previously Sent Messages'],
-        ['Ctrl + Click Sidebar', 'Queue Stream Without Leaving Current Stream']
+        ['Ctrl + Click Sidebar', 'Queue Stream Without Leaving Current Stream'],
+        ['MediaPlayPause', 'Global Play / Pause (even unfocused)'],
+        ['Ctrl + Shift + M', 'Global Mute / Unmute'],
+        ['Ctrl + Shift + →', 'Global Next Stream in Queue'],
+        ['Ctrl + Shift + B', 'Global Cycle Audio Boost']
       ];
-      body.innerHTML = rows.map(([k, d]) => `<div class="setting-row"><span>${d}</span><span class="kbd" style="font-size:11.5px;padding:3px 9px;">${k}</span></div>`).join('');
+      body.innerHTML = `<div class="setting-row"><div><strong>Global Media Keys & Hotkey Macros</strong><div style="font-size:12px;color:var(--dim);">Control StreamShelf even when another app is focused</div></div>${bxSwitch('chkGlobalHotkeys', globalHotkeysEnabled)}</div>` +
+        rows.map(([k, d]) => `<div class="setting-row"><span>${d}</span><span class="kbd" style="font-size:11.5px;padding:3px 9px;">${k}</span></div>`).join('');
+      document.getElementById('chkGlobalHotkeys').onchange = async (e) => {
+        globalHotkeysEnabled = e.target.checked;
+        localStorage.setItem('ss_global_hotkeys', globalHotkeysEnabled ? '1' : '0');
+        await window.streamShelfBridge?.setGlobalHotkeys(globalHotkeysEnabled);
+      };
     }
   }
 

@@ -1,7 +1,8 @@
-const { app, BrowserWindow, ipcMain, session, Notification, shell, Tray, Menu, nativeImage } = require('electron');
+const { app, BrowserWindow, ipcMain, session, Notification, shell, Tray, Menu, nativeImage, globalShortcut } = require('electron');
 const path = require('path');
 const fs = require('fs');
 const http = require('http');
+const net = require('net');
 const { spawn } = require('child_process');
 
 let mainWindow = null;
@@ -137,10 +138,31 @@ async function fetchUsherMaster(cleanCh, playerType) {
   return txt.includes('#EXTM3U') ? txt : null;
 }
 
-// Resolve a clean low-res backup variant URL (embed/popout/autoplay) used ONLY during an ad break
+// Resolve a clean backup variant URL (live ad-free proxies first, then embed/popout/autoplay) used ONLY during an ad break
 async function getCleanBackupVariantUrl(cleanCh) {
   const cached = cleanBackupCache.get(cleanCh);
   if (cached && cached.expiresAt > Date.now()) return cached.url;
+
+  const proxyBackups = [
+    `https://eu.luminous.dev/live/${cleanCh}?allow_source=true&fast_bread=true&dt=2`,
+    `https://as.luminous.dev/live/${cleanCh}?allow_source=true&fast_bread=true&dt=2`
+  ];
+  for (const pUrl of proxyBackups) {
+    try {
+      const r = await fetchWithTimeout(pUrl, { headers: { 'User-Agent': NATIVE_UA } }, 4500);
+      if (r.ok) {
+        const master = await r.text();
+        if (master.includes('#EXTM3U')) {
+          const urls = master.split('\n').map(l => l.trim()).filter(l => l.startsWith('http'));
+          if (urls.length > 0) {
+            const pick = urls[0];
+            cleanBackupCache.set(cleanCh, { url: pick, expiresAt: Date.now() + 90000 });
+            return pick;
+          }
+        }
+      }
+    } catch (_e) {}
+  }
 
   for (const pType of ['embed', 'popout', 'autoplay']) {
     try {
@@ -163,7 +185,7 @@ async function resolveTwitchMasterPlaylist(channel, useProxy = true) {
   let playlistText = null;
   let sourceUsed = 'direct';
 
-  // Stage 1: Multi-Proxy Ad-Free Chain
+  // Stage 1: Multi-Proxy Ad-Free Chain (only live, healthy proxies)
   if (useProxy) {
     const proxyUrls = [];
     if (netConfig.customHlsProxy && netConfig.customHlsProxy.trim()) {
@@ -172,14 +194,12 @@ async function resolveTwitchMasterPlaylist(channel, useProxy = true) {
     }
     proxyUrls.push(
       `https://eu.luminous.dev/live/${cleanCh}?allow_source=true&fast_bread=true&dt=2`,
-      `https://eu2.perfprod.com/live/${cleanCh}?allow_source=true&fast_bread=true`,
-      `https://lb-eu.cdn-perfprod.com/live/${cleanCh}?allow_source=true&fast_bread=true`,
       `https://as.luminous.dev/live/${cleanCh}?allow_source=true&fast_bread=true&dt=2`
     );
 
     for (const pUrl of proxyUrls) {
       try {
-        const r = await fetchWithTimeout(pUrl, { headers: { 'User-Agent': NATIVE_UA } }, 3200);
+        const r = await fetchWithTimeout(pUrl, { headers: { 'User-Agent': NATIVE_UA } }, 6000);
         if (r.ok) {
           const txt = await r.text();
           if (txt.includes('#EXTM3U') && txt.includes('#EXT-X-STREAM-INF')) {
@@ -1556,6 +1576,180 @@ async function downloadAndInstallUpdate({ downloadUrl, assetName, releaseUrl } =
 ipcMain.handle('updater:get-version', () => app.getVersion());
 ipcMain.handle('updater:check', (_e, repoSlug) => checkForUpdates(repoSlug));
 ipcMain.handle('updater:download-install', (_e, payload) => downloadAndInstallUpdate(payload || {}));
+
+// ---------- Live Chat Polls & Predictions ----------
+async function fetchChannelPollsAndPredictions(login) {
+  if (!login) return { ok: false, poll: null, prediction: null };
+  const clean = String(login).toLowerCase().replace(/[^a-z0-9_]/g, '');
+  try {
+    const q = `
+      query($login: String!) {
+        user(login: $login) {
+          id
+          activePoll {
+            id
+            title
+            status
+            choices {
+              id
+              title
+              votes { total }
+            }
+          }
+          channel {
+            activePredictionEvent {
+              id
+              title
+              status
+              outcomes {
+                id
+                title
+                totalPoints
+                totalUsers
+              }
+            }
+          }
+        }
+      }
+    `;
+    const json = await twitchGql(q, { login: clean }, false);
+    const u = json?.data?.user;
+    return {
+      ok: true,
+      poll: u?.activePoll || null,
+      prediction: u?.channel?.activePredictionEvent || null
+    };
+  } catch (err) {
+    return { ok: false, error: err.message, poll: null, prediction: null };
+  }
+}
+
+ipcMain.handle('twitch:polls-predictions', (_e, login) => fetchChannelPollsAndPredictions(login));
+
+// ---------- Discord Rich Presence (Native Windows IPC) ----------
+let discordRpcEnabled = false;
+let discordSocket = null;
+let discordReady = false;
+const DISCORD_CLIENT_ID = '1315238451200000000'; // Fallback StreamShelf App ID
+
+function encodeDiscordFrame(op, payload) {
+  const data = Buffer.from(JSON.stringify(payload), 'utf8');
+  const header = Buffer.alloc(8);
+  header.writeUInt32LE(op, 0);
+  header.writeUInt32LE(data.length, 4);
+  return Buffer.concat([header, data]);
+}
+
+function ensureDiscordSocket() {
+  if (!discordRpcEnabled) return Promise.resolve(null);
+  if (discordSocket && !discordSocket.destroyed && discordReady) return Promise.resolve(discordSocket);
+  return new Promise((resolve) => {
+    try {
+      const sock = net.createConnection('\\\\.\\pipe\\discord-ipc-0');
+      let settled = false;
+      const done = (res) => {
+        if (settled) return;
+        settled = true;
+        resolve(res);
+      };
+      sock.once('connect', () => {
+        discordSocket = sock;
+        sock.write(encodeDiscordFrame(0, { v: 1, client_id: DISCORD_CLIENT_ID }));
+        discordReady = true;
+        done(sock);
+      });
+      sock.once('error', () => {
+        discordReady = false;
+        discordSocket = null;
+        done(null);
+      });
+      sock.once('close', () => {
+        discordReady = false;
+        discordSocket = null;
+      });
+      setTimeout(() => done(null), 1500);
+    } catch (_e) {
+      resolve(null);
+    }
+  });
+}
+
+async function setDiscordActivity({ details, state, startTimestamp } = {}) {
+  if (!discordRpcEnabled) return { ok: false };
+  const sock = await ensureDiscordSocket();
+  if (!sock) return { ok: false };
+  try {
+    const activity = {
+      details: details || 'Watching on StreamShelf',
+      state: state || 'StreamShelf Desktop',
+      timestamps: startTimestamp ? { start: Math.floor(startTimestamp / 1000) } : undefined,
+      instance: false
+    };
+    sock.write(encodeDiscordFrame(1, {
+      cmd: 'SET_ACTIVITY',
+      args: { pid: process.pid, activity },
+      nonce: String(Date.now())
+    }));
+    return { ok: true };
+  } catch (_e) {
+    return { ok: false };
+  }
+}
+
+function clearDiscordActivity() {
+  if (!discordSocket || discordSocket.destroyed) return;
+  try {
+    discordSocket.write(encodeDiscordFrame(1, {
+      cmd: 'SET_ACTIVITY',
+      args: { pid: process.pid, activity: null },
+      nonce: String(Date.now())
+    }));
+  } catch (_e) {}
+}
+
+ipcMain.handle('discord:set-enabled', (_e, flag) => {
+  discordRpcEnabled = Boolean(flag);
+  if (!discordRpcEnabled) {
+    clearDiscordActivity();
+    if (discordSocket) { try { discordSocket.destroy(); } catch (_e) {} discordSocket = null; discordReady = false; }
+  }
+  return { ok: true, enabled: discordRpcEnabled };
+});
+ipcMain.handle('discord:set-activity', (_e, payload) => {
+  if (!payload || !payload.details) { clearDiscordActivity(); return { ok: true }; }
+  return setDiscordActivity(payload);
+});
+
+// ---------- Global Media Keys & Hotkey Macros ----------
+function registerGlobalHotkeys(enabled) {
+  try {
+    globalShortcut.unregisterAll();
+    if (!enabled) return { ok: true, enabled: false };
+    const bindings = [
+      ['MediaPlayPause', 'play-pause'],
+      ['CommandOrControl+Shift+M', 'mute'],
+      ['CommandOrControl+Shift+Right', 'next'],
+      ['CommandOrControl+Shift+B', 'boost']
+    ];
+    for (const [accel, action] of bindings) {
+      try {
+        globalShortcut.register(accel, () => {
+          mainWindow?.webContents.send('hotkey:action', action);
+        });
+      } catch (_e) {}
+    }
+    return { ok: true, enabled: true };
+  } catch (err) {
+    return { ok: false, error: err.message };
+  }
+}
+
+ipcMain.handle('hotkeys:set-enabled', (_e, flag) => registerGlobalHotkeys(Boolean(flag)));
+
+app.on('will-quit', () => {
+  try { globalShortcut.unregisterAll(); } catch (_e) {}
+  if (discordSocket) { try { discordSocket.destroy(); } catch (_e) {} discordSocket = null; }
+});
 
 app.whenReady().then(() => {
   createWindow();

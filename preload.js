@@ -35,5 +35,11 @@ contextBridge.exposeInMainWorld('streamShelfBridge', {
   getAppVersion: () => ipcRenderer.invoke('updater:get-version'),
   checkForUpdates: (repo) => ipcRenderer.invoke('updater:check', repo),
   downloadAndInstallUpdate: (payload) => ipcRenderer.invoke('updater:download-install', payload),
-  onUpdateProgress: (cb) => ipcRenderer.on('updater:progress', (_e, p) => cb(p))
+  onUpdateProgress: (cb) => ipcRenderer.on('updater:progress', (_e, p) => cb(p)),
+
+  getPollsAndPredictions: (login) => ipcRenderer.invoke('twitch:polls-predictions', login),
+  setDiscordRpcEnabled: (flag) => ipcRenderer.invoke('discord:set-enabled', flag),
+  updateDiscordActivity: (payload) => ipcRenderer.invoke('discord:set-activity', payload),
+  setGlobalHotkeys: (flag) => ipcRenderer.invoke('hotkeys:set-enabled', flag),
+  onHotkeyAction: (cb) => ipcRenderer.on('hotkey:action', (_e, action) => cb(action))
 });
