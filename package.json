@@ -1,0 +1,51 @@
+{
+  "name": "streamshelf",
+  "productName": "StreamShelf",
+  "version": "2.1.0",
+  "description": "Full-fledged Boxshelf Beta 14 desktop Twitch & YouTube studio player with Dual-Stream Ad Shield, Multi-View (1x/2-Up/4-Up), Collapsible Followed Sidebar, VODs & Clips, Real PurpleTV Auto-Claim, Chatterino Tab-Complete & Mod Tools, and 25 Themes.",
+  "main": "main.js",
+  "scripts": {
+    "start": "electron .",
+    "build": "electron-builder --win nsis --x64",
+    "build:portable": "electron-builder --win portable --x64"
+  },
+  "author": "ASTONAT LLC",
+  "license": "MIT",
+  "devDependencies": {
+    "electron": "^33.2.0",
+    "electron-builder": "^25.1.8"
+  },
+  "build": {
+    "appId": "com.astonat.streamshelf",
+    "productName": "StreamShelf",
+    "directories": {
+      "output": "dist",
+      "buildResources": "build"
+    },
+    "files": [
+      "main.js",
+      "preload.js",
+      "src/**/*"
+    ],
+    "win": {
+      "signAndEditExecutable": false,
+      "target": [
+        {
+          "target": "nsis",
+          "arch": [
+            "x64"
+          ]
+        }
+      ],
+      "artifactName": "${productName}-Setup-${version}.${ext}"
+    },
+    "nsis": {
+      "oneClick": false,
+      "perMachine": false,
+      "allowToChangeInstallationDirectory": true,
+      "createDesktopShortcut": true,
+      "createStartMenuShortcut": true,
+      "shortcutName": "StreamShelf"
+    }
+  }
+}
