@@ -540,6 +540,29 @@
   .bottom-hint { position: fixed; bottom: 10px; left: 50%; transform: translateX(-50%); z-index: 25; padding: 5px 15px; border-radius: var(--radius-pill); background: var(--glass-pill); border: 1px solid var(--line-strong); font-size: 11px; color: var(--dim); display: flex; align-items: center; gap: 13px; transition: transform 0.2s, opacity 0.2s; }
   body.overlay-open .bottom-hint, body.hide-hint .bottom-hint { opacity: 0; transform: translate(-50%, 16px); pointer-events: none; }
   .kbd { font-family: var(--mono); font-size: 10px; padding: 1px 6px; border-radius: 5px; background: rgba(255,255,255,0.09); color: var(--ink); }
+
+  /* ================= THREADED CHAT REPLIES & EMOTE WHEEL ================= */
+  .chat-reply-ref { font-size: 11px; color: var(--dim); margin-bottom: 2px; border-left: 2px solid var(--acc-ring); padding-left: 6px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .msg-reply-btn { opacity: 0; border: 1px solid var(--line); background: var(--panel-card); color: var(--dim); font-size: 10px; border-radius: 5px; padding: 0 5px; margin-left: 4px; cursor: pointer; transition: opacity 0.12s, border-color 0.12s, color 0.12s; }
+  .chat-msg:hover .msg-reply-btn { opacity: 1; }
+  .msg-reply-btn:hover { border-color: var(--acc-ring); color: var(--ink); }
+  .reply-compose-bar { display: none; align-items: center; justify-content: space-between; gap: 8px; padding: 6px 10px; border-top: 1px solid var(--line); background: var(--acc-soft); font-size: 11.5px; color: var(--ink2); }
+  .reply-compose-bar.open { display: flex; }
+  .reply-compose-bar span { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+
+  .emote-wheel-backdrop { position: fixed; inset: 0; z-index: 60; background: rgba(3, 4, 8, 0.56); display: none; align-items: center; justify-content: center; }
+  .emote-wheel-backdrop.open { display: flex; }
+  .emote-wheel { position: relative; width: 280px; height: 280px; border-radius: 50%; background: color-mix(in srgb, var(--panel-solid) 92%, transparent); border: 1px solid var(--acc-border); box-shadow: 0 24px 70px rgba(0,0,0,0.85), 0 0 36px -12px var(--sel-glow); }
+  .wheel-center { position: absolute; left: 50%; top: 50%; transform: translate(-50%, -50%); width: 108px; height: 108px; border-radius: 50%; background: var(--panel-elev); border: 1px solid var(--line-strong); display: flex; flex-direction: column; align-items: center; justify-content: center; text-align: center; padding: 8px; pointer-events: none; }
+  .wheel-center strong { font-size: 12.5px; color: var(--ink); max-width: 92px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .wheel-center span { font-size: 9.5px; color: var(--dim); margin-top: 3px; line-height: 1.25; }
+  .wheel-slot { position: absolute; width: 56px; height: 56px; margin: -28px 0 0 -28px; border-radius: 50%; border: 1px solid var(--line-strong); background: var(--panel-card); color: var(--ink); display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 2px; cursor: pointer; transition: transform 0.14s var(--ease-pill), border-color 0.14s, background 0.14s; }
+  .wheel-slot:hover { transform: scale(1.14); border-color: var(--acc); background: var(--acc-soft); box-shadow: 0 0 18px -4px var(--sel-glow); }
+  .wheel-slot img { width: 26px; height: 26px; object-fit: contain; }
+  .wheel-slot span { font-size: 9.5px; max-width: 48px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--dim); }
+
+  .update-progress-track { width: 100%; height: 6px; border-radius: 999px; background: rgba(255,255,255,0.12); overflow: hidden; margin-top: 6px; }
+  .update-progress-fill { height: 100%; width: 0%; background: var(--acc); transition: width 0.2s; }
 </style>
 </head>
 <body data-theme="oled">
@@ -745,8 +768,10 @@
               <div class="chat-messages" id="chatMessagesPrimary"></div>
               <button class="pause-pill" id="pausePillPrimary">Chat paused — Jump to bottom</button>
               <div class="emote-tray" id="emoteTray"></div>
+              <div class="reply-compose-bar" id="replyComposeBar"><span id="replyComposeText"></span><button class="icon-btn" id="btnCancelReply" style="height:22px;">✕</button></div>
               <div class="chat-compose">
                 <button class="icon-btn" id="btnEmotePicker">7TV</button>
+                <button class="icon-btn" id="btnEmoteWheel" title="Radial Emote Wheel (Alt+E)">Wheel</button>
                 <input id="chatInput" placeholder="Send message (Tab completes @user & emotes)..." />
                 <button class="btn-acc" id="btnSendChat">Send</button>
               </div>
@@ -777,6 +802,7 @@
     </div>
     <div id="ucChannel" style="font-size:11px;color:var(--faint);margin-top:2px;">in #channel</div>
     <div class="uc-grid">
+      <button class="mod-btn" id="ucReply">Reply</button>
       <button class="mod-btn" id="ucMention">@ Mention</button>
       <button class="mod-btn" id="ucDelete">Delete Msg</button>
       <button class="mod-btn" id="ucTo1">Timeout 1m</button>
@@ -815,6 +841,7 @@
           <button class="set-nav-item" data-sec="chatterino">Chatterino & Mod</button>
           <button class="set-nav-item" data-sec="notifications">Notifications</button>
           <button class="set-nav-item" data-sec="youtube">YouTube</button>
+          <button class="set-nav-item" data-sec="updates">Updates</button>
           <button class="set-nav-item" data-sec="shortcuts">Shortcuts</button>
         </div>
         <div class="settings-body" id="settingsBody"></div>
@@ -839,6 +866,16 @@
 
   <div class="drawer-backdrop" id="drawerBackdrop">
     <div class="drawer-panel" id="drawerPanel"></div>
+  </div>
+
+  <!-- Radial Emote Wheel Overlay -->
+  <div class="emote-wheel-backdrop" id="emoteWheelBackdrop">
+    <div class="emote-wheel" id="emoteWheel">
+      <div class="wheel-center" id="wheelCenter">
+        <strong id="wheelCenterName">Emote Wheel</strong>
+        <span id="wheelCenterHint">Click: insert • Shift: send</span>
+      </div>
+    </div>
   </div>
 
 <script>
@@ -985,6 +1022,24 @@
     localStorage.setItem('ss_notif_prefs', JSON.stringify(notifPrefs));
   }
 
+  const updaterPrefs = {
+    repo: '',
+    autoCheck: true,
+    ...JSON.parse(localStorage.getItem('ss_updater_prefs') || '{}')
+  };
+  function saveUpdaterPrefs() {
+    localStorage.setItem('ss_updater_prefs', JSON.stringify(updaterPrefs));
+  }
+
+  let wheelEmotes = ['KEKW', 'LULW', 'Pog', 'Sadge', 'OMEGALUL', 'PepeHands', 'EZ', 'Clap'];
+  try {
+    const savedWheel = JSON.parse(localStorage.getItem('ss_emote_wheel_v1') || 'null');
+    if (Array.isArray(savedWheel) && savedWheel.length > 0) wheelEmotes = savedWheel.slice(0, 8);
+  } catch (_e) {}
+  function saveWheelEmotes() {
+    localStorage.setItem('ss_emote_wheel_v1', JSON.stringify(wheelEmotes.slice(0, 8)));
+  }
+
   function saveChatPrefs() { localStorage.setItem('ss_chat_prefs', JSON.stringify(chatPrefs)); applyChatPrefs(); }
   function applyChatPrefs() {
     document.documentElement.style.setProperty('--chat-font-size', `${chatPrefs.fontSize}px`);
@@ -1063,6 +1118,10 @@
     emoteMap: new Map(),
     primaryPaused: false,
     ytWebviewLoaded: false,
+    appVersion: '2.1.0',
+    updateInfo: null,
+    updateProgress: null,
+    replyTarget: null,
     notifications: [
       { title: 'StreamShelf v2.0 Studio Active', body: 'Dual-Stream Ad Shield, Multi-View (2-Up/4-Up), Live Sidebar, VODs & Clips, and Real PurpleTV Auto-Claim ready.', time: 'Now' }
     ]
@@ -1202,6 +1261,28 @@
     saveNetPrefs();
     loadGlobalEmotes();
     if (window.streamShelfBridge) {
+      if (window.streamShelfBridge.getAppVersion) {
+        state.appVersion = await window.streamShelfBridge.getAppVersion();
+      }
+      if (window.streamShelfBridge.onUpdateProgress) {
+        window.streamShelfBridge.onUpdateProgress((p) => {
+          state.updateProgress = p;
+          const fill = document.getElementById('updateProgressFill');
+          const txt = document.getElementById('updateProgressText');
+          if (fill) fill.style.width = `${p.percent || 0}%`;
+          if (txt) txt.textContent = p.percent ? `Downloading update: ${p.percent}%` : 'Downloading update...';
+        });
+      }
+      if (updaterPrefs.autoCheck && updaterPrefs.repo && window.streamShelfBridge.checkForUpdates) {
+        setTimeout(async () => {
+          const res = await window.streamShelfBridge.checkForUpdates(updaterPrefs.repo);
+          state.updateInfo = res;
+          if (res?.ok && res.updateAvailable) {
+            showToast(`Update v${res.latestVersion} Available`, 'Open Settings → Updates to install');
+            pushAlert(`StreamShelf v${res.latestVersion} Available`, res.releaseName || 'New release ready in Settings → Updates');
+          }
+        }, 4000);
+      }
       const status = await window.streamShelfBridge.getAuthStatus();
       await applyAuthStatus(status);
     } else renderShelf();
@@ -1413,9 +1494,64 @@
   function renderEmoteTray() {
     const tray = document.getElementById('emoteTray');
     const sample = Array.from(state.emoteMap.entries()).slice(0, 56);
-    tray.innerHTML = sample.map(([code, url]) => `<button class="emote-btn" data-code="${code}"><img src="${url}" height="18" loading="lazy"><span>${code}</span></button>`).join('');
-    tray.querySelectorAll('.emote-btn').forEach(b => { b.onclick = () => { const inp = document.getElementById('chatInput'); inp.value = `${inp.value} ${b.dataset.code}`.trim() + ' '; inp.focus(); }; });
+    tray.innerHTML = sample.map(([code, url]) => `<button class="emote-btn" data-code="${code}" title="Click: insert • Right-click: pin to Emote Wheel"><img src="${url}" height="18" loading="lazy"><span>${code}</span></button>`).join('');
+    tray.querySelectorAll('.emote-btn').forEach(b => {
+      b.onclick = () => { const inp = document.getElementById('chatInput'); inp.value = `${inp.value} ${b.dataset.code}`.trim() + ' '; inp.focus(); };
+      b.oncontextmenu = (e) => {
+        e.preventDefault();
+        const code = b.dataset.code;
+        wheelEmotes = [code, ...wheelEmotes.filter(x => x !== code)].slice(0, 8);
+        saveWheelEmotes();
+        showToast('Emote Wheel', `Added ${code} to radial wheel`);
+      };
+    });
   }
+
+  function renderEmoteWheel() {
+    const wheel = document.getElementById('emoteWheel');
+    wheel.querySelectorAll('.wheel-slot').forEach(el => el.remove());
+    const centerName = document.getElementById('wheelCenterName');
+    centerName.textContent = 'Emote Wheel';
+
+    const slots = wheelEmotes.slice(0, 8);
+    const r = 102;
+    const cx = 140;
+    const cy = 140;
+
+    slots.forEach((code, idx) => {
+      const angle = (idx / Math.max(slots.length, 1)) * Math.PI * 2 - Math.PI / 2;
+      const x = cx + Math.cos(angle) * r;
+      const y = cy + Math.sin(angle) * r;
+      const btn = document.createElement('button');
+      btn.className = 'wheel-slot';
+      btn.style.left = `${x}px`;
+      btn.style.top = `${y}px`;
+      const imgUrl = state.emoteMap.get(code);
+      btn.innerHTML = `${imgUrl ? `<img src="${imgUrl}" alt="${code}">` : ''}<span>${code}</span>`;
+      btn.onmouseenter = () => { centerName.textContent = code; };
+      btn.onclick = (e) => {
+        e.stopPropagation();
+        const inp = document.getElementById('chatInput');
+        inp.value = `${inp.value} ${code}`.trim() + ' ';
+        closeEmoteWheel();
+        if (e.shiftKey) sendChatMessage('primary');
+        else inp.focus();
+      };
+      wheel.appendChild(btn);
+    });
+  }
+
+  function openEmoteWheel() {
+    renderEmoteWheel();
+    document.getElementById('emoteWheelBackdrop').classList.add('open');
+  }
+  function closeEmoteWheel() {
+    document.getElementById('emoteWheelBackdrop').classList.remove('open');
+  }
+  document.getElementById('btnEmoteWheel').onclick = openEmoteWheel;
+  document.getElementById('emoteWheelBackdrop').onclick = (e) => {
+    if (e.target.id === 'emoteWheelBackdrop') closeEmoteWheel();
+  };
 
   // ---------- Live Twitch IRC + Chatterino Power-Ups ----------
   function connectIrcPane(which, channel) {
@@ -1499,8 +1635,10 @@
           const hlTerms = (chatPrefs.highlights || '').split(',').map(s => s.trim().toLowerCase()).filter(Boolean);
           if (state.auth.twitch.username) hlTerms.push(state.auth.twitch.username.toLowerCase());
           const isMention = hlTerms.some(term => term && rawText.toLowerCase().includes(term));
+          const replyParentName = tags['reply-parent-display-name'] || '';
+          const replyParentBody = (tags['reply-parent-msg-body'] || '').replace(/\\s/g, ' ');
 
-          appendChat(box, user, color, rawText, { channel: cleanCh, login, userId: tags['user-id'] || '', msgId: tags['id'] || '', badgeType, badgeText, mention: isMention }, !isSec);
+          appendChat(box, user, color, rawText, { channel: cleanCh, login, userId: tags['user-id'] || '', msgId: tags['id'] || '', badgeType, badgeText, mention: isMention, replyParentName, replyParentBody }, !isSec);
         }
       }
     };
@@ -1541,8 +1679,28 @@
     });
   }
 
+  function setReplyTarget(target) {
+    if (!target || !target.msgId) {
+      showToast('Reply Unavailable', 'Message ID missing');
+      return;
+    }
+    state.replyTarget = target;
+    const bar = document.getElementById('replyComposeBar');
+    const txt = document.getElementById('replyComposeText');
+    txt.textContent = `Replying to @${target.user}: ${target.text}`;
+    bar.classList.add('open');
+    document.getElementById('chatInput').focus();
+  }
+  function clearReplyTarget() {
+    state.replyTarget = null;
+    document.getElementById('replyComposeBar').classList.remove('open');
+  }
+  document.getElementById('btnCancelReply').onclick = clearReplyTarget;
+
   function appendChat(box, user, color, text, opts = {}, trackPause = false) {
     const safe = text.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
+    const safeReplyName = (opts.replyParentName || '').replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
+    const safeReplyBody = (opts.replyParentBody || '').replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
     const rendered = safe.split(' ').map(w => {
       if (/^https?:\/\/[^\s]+$/i.test(w)) {
         return `<a class="chat-link" data-exturl="${w.replace(/"/g, '&quot;')}">${w}</a>`;
@@ -1559,6 +1717,7 @@
     div.className = `chat-msg ${opts.mention ? 'mention' : ''} ${visible ? '' : 'filtered-out'}`;
     if (opts.msgId) div.dataset.msgid = opts.msgId;
     div.innerHTML = `
+      ${safeReplyName ? `<div class="chat-reply-ref">↳ @${safeReplyName}: ${safeReplyBody}</div>` : ''}
       <span class="inline-mod-icons">
         <button class="m-act" data-mact="delete" title="Delete">Del</button>
         <button class="m-act" data-mact="timeout60" title="Timeout 1m">1m</button>
@@ -1569,9 +1728,14 @@
       ${(chatPrefs.showBadges && opts.badgeText) ? `<span class="chat-badge ${opts.badgeType || ''}">${opts.badgeText}</span>` : ''}
       <span class="chat-user" style="color:${color}">${user}:</span>
       <span>${rendered}</span>
+      ${opts.msgId ? `<button class="msg-reply-btn" data-reply="1" title="Reply to message">↩</button>` : ''}
     `;
     div.querySelectorAll('.chat-link').forEach(a => {
       a.onclick = (e) => { e.preventDefault(); window.streamShelfBridge?.openExternal(a.dataset.exturl); };
+    });
+    div.querySelector('.msg-reply-btn')?.addEventListener('click', (e) => {
+      e.stopPropagation();
+      setReplyTarget({ msgId: opts.msgId, user, text, channel: opts.channel });
     });
     div.querySelectorAll('.m-act').forEach(btn => {
       btn.onclick = async (e) => {
@@ -1583,7 +1747,7 @@
         if (act === 'ban') await runModAction(box, { action: 'ban', channelLogin: opts.channel, targetUserId: opts.userId, targetLogin: opts.login });
       };
     });
-    div.querySelector('.chat-user').onclick = (e) => { e.stopPropagation(); openUserCard(e.clientX, e.clientY, { ...opts, displayName: user, box }); };
+    div.querySelector('.chat-user').onclick = (e) => { e.stopPropagation(); openUserCard(e.clientX, e.clientY, { ...opts, displayName: user, text, box }); };
     box.appendChild(div);
     if (box.children.length > 260) box.removeChild(box.firstChild);
     if (trackPause && state.primaryPaused) document.getElementById('pausePillPrimary').classList.add('show');
@@ -1613,6 +1777,11 @@
   }
   function closeUserCard() { document.getElementById('userCardPop').classList.remove('open'); activeUserCardTarget = null; }
   document.getElementById('ucClose').onclick = closeUserCard;
+  document.getElementById('ucReply').onclick = () => {
+    if (!activeUserCardTarget) return;
+    setReplyTarget({ msgId: activeUserCardTarget.msgId, user: activeUserCardTarget.displayName || activeUserCardTarget.login, text: activeUserCardTarget.text || '', channel: activeUserCardTarget.channel });
+    closeUserCard();
+  };
   document.getElementById('ucMention').onclick = () => { if (!activeUserCardTarget) return; const inp = document.getElementById('chatInput'); inp.value = `@${activeUserCardTarget.login} ${inp.value}`; inp.focus(); closeUserCard(); };
   document.getElementById('ucDelete').onclick = () => { if (activeUserCardTarget) runModAction(activeUserCardTarget.box, { action: 'delete', channelLogin: activeUserCardTarget.channel, messageId: activeUserCardTarget.msgId }); closeUserCard(); };
   document.getElementById('ucTo1').onclick = () => { if (activeUserCardTarget) runModAction(activeUserCardTarget.box, { action: 'timeout', channelLogin: activeUserCardTarget.channel, targetUserId: activeUserCardTarget.userId, targetLogin: activeUserCardTarget.login, duration: 60 }); closeUserCard(); };
@@ -1768,9 +1937,22 @@
     if (val === '/clear') { box.innerHTML = ''; inp.value = ''; return; }
     if (!ws || ws.readyState !== WebSocket.OPEN) { appendSysMsg(box, 'Not connected to IRC.'); return; }
     if (!state.auth.twitch.loggedIn) { appendSysMsg(box, 'Sign in to Twitch (Settings → Accounts) to send messages.'); return; }
-    ws.send(`PRIVMSG #${chan} :${val}`);
+    const isReply = !isSec && state.replyTarget && state.replyTarget.msgId && state.replyTarget.channel === chan;
+    if (isReply) {
+      ws.send(`@reply-parent-msg-id=${state.replyTarget.msgId} PRIVMSG #${chan} :${val}`);
+    } else {
+      ws.send(`PRIVMSG #${chan} :${val}`);
+    }
     if (!isSec) { state.sentHistory.push(val); if (state.sentHistory.length > 50) state.sentHistory.shift(); state.sentHistoryIdx = -1; }
-    appendChat(box, state.auth.twitch.username, 'var(--acc2)', val, { channel: chan, login: state.auth.twitch.username.toLowerCase(), badgeType: 'sub', badgeText: 'YOU' }, false);
+    appendChat(box, state.auth.twitch.username, 'var(--acc2)', val, {
+      channel: chan,
+      login: state.auth.twitch.username.toLowerCase(),
+      badgeType: 'sub',
+      badgeText: 'YOU',
+      replyParentName: isReply ? state.replyTarget.user : '',
+      replyParentBody: isReply ? state.replyTarget.text : ''
+    }, false);
+    if (isReply) clearReplyTarget();
     inp.value = '';
   }
   document.getElementById('btnSendChat').onclick = () => sendChatMessage('primary');
@@ -2666,6 +2848,7 @@
         <div class="setting-row"><div><strong>Pause Scroll on Hover</strong><div style="font-size:12px;color:var(--dim);">Freeze scroll on hover</div></div>${bxSwitch('chkPause', chatPrefs.pauseOnHover)}</div>
         <div class="setting-row"><div><strong>7TV / BTTV / FFZ Emotes</strong><div style="font-size:12px;color:var(--dim);">${state.emoteMap.size} emotes loaded</div></div>${bxSwitch('chkEmotes', chatPrefs.enableEmotes)}</div>
         <div class="setting-row"><div><strong>Highlight Keywords</strong><div style="font-size:12px;color:var(--dim);">Comma-separated words</div></div><input class="setting-input" id="inpHighlights" value="${chatPrefs.highlights || ''}" placeholder="e.g. giveaway, bryan" style="width:180px;" /></div>
+        <div class="setting-row"><div><strong>Emote Wheel Slots (8 max)</strong><div style="font-size:12px;color:var(--dim);">Comma-separated emotes for Alt+E Radial Wheel</div></div><input class="setting-input" id="inpWheelEmotes" value="${wheelEmotes.join(', ')}" placeholder="KEKW, LULW, Pog, ..." style="width:210px;" /></div>
         <div class="setting-row"><div><strong>Pinned Channels</strong><div style="font-size:12px;color:var(--dim);">${state.pinnedChannels.length ? state.pinnedChannels.map(c => '#' + c).join(', ') : 'None pinned'}</div></div><button class="hud-chip" id="btnClearTabs">Clear Pinned</button></div>
       `;
       document.getElementById('chkAutoClaim').onchange = e => { chatPrefs.autoClaim = e.target.checked; saveChatPrefs(); };
@@ -2679,6 +2862,10 @@
       document.getElementById('chkPause').onchange = e => { chatPrefs.pauseOnHover = e.target.checked; saveChatPrefs(); };
       document.getElementById('chkEmotes').onchange = e => { chatPrefs.enableEmotes = e.target.checked; saveChatPrefs(); };
       document.getElementById('inpHighlights').oninput = e => { chatPrefs.highlights = e.target.value; saveChatPrefs(); };
+      document.getElementById('inpWheelEmotes').oninput = e => {
+        const parsed = e.target.value.split(',').map(s => s.trim()).filter(Boolean).slice(0, 8);
+        if (parsed.length > 0) { wheelEmotes = parsed; saveWheelEmotes(); }
+      };
       document.getElementById('btnClearTabs').onclick = () => { state.pinnedChannels = []; savePinnedChannels(); renderChatTabs(); renderSettingsSection('chatterino'); };
     } else if (sec === 'notifications') {
       info.textContent = 'By default, go-live alerts are restricted ONLY to the accounts pinned in your Chatterino tabs so you never get spammed by your entire Followed list. You can mute individual channels or add Chatterino channels right here.';
@@ -2771,6 +2958,50 @@
       `;
       document.getElementById('chkSb').onchange = e => { state.sponsorBlock = e.target.checked; syncWebviewAdPrefs(); };
       document.getElementById('chkRyd').onchange = e => { state.rydEnabled = e.target.checked; };
+    } else if (sec === 'updates') {
+      info.textContent = 'DeckVault-style GitHub Releases auto-updater. Point it to your GitHub repo (owner/repo) and StreamShelf will check for newer releases on startup and download + launch the Windows installer in 1 click.';
+      const u = state.updateInfo;
+      let statusHtml = `<div style="font-size:12px;color:var(--dim);">Not checked yet this session.</div>`;
+      if (u) {
+        if (!u.ok) statusHtml = `<div style="font-size:12px;color:var(--dim);">${u.error || 'Update check failed'}</div>`;
+        else if (u.updateAvailable) statusHtml = `<div style="font-size:12.5px;color:var(--acc2);font-weight:700;">Update v${u.latestVersion} available! (${u.releaseName})</div>${u.releaseNotes ? `<pre style="margin-top:6px;font-size:11px;color:var(--dim);white-space:pre-wrap;font-family:var(--ui);">${u.releaseNotes.replace(/</g, '&lt;')}</pre>` : ''}`;
+        else statusHtml = `<div style="font-size:12px;color:var(--acc2);">You are up to date (v${u.currentVersion}).</div>`;
+      }
+      body.innerHTML = `
+        <div class="setting-row"><div><strong>Installed Version</strong><div style="font-size:12px;color:var(--dim);">StreamShelf Desktop v${state.appVersion}</div></div><button class="btn-acc" id="btnCheckUpdates">Check for Updates</button></div>
+        <div class="setting-row"><div><strong>GitHub Repository</strong><div style="font-size:12px;color:var(--dim);">Format: owner/repo (e.g. astonat/streamshelf)</div></div><input class="setting-input" id="inpUpdateRepo" value="${updaterPrefs.repo || ''}" placeholder="owner/repo" style="width:210px;" /></div>
+        <div class="setting-row"><div><strong>Auto-Check on Startup</strong><div style="font-size:12px;color:var(--dim);">Check GitHub Releases silently 4s after launch</div></div>${bxSwitch('chkAutoUpdate', updaterPrefs.autoCheck)}</div>
+        <div style="padding:12px 13px;border-radius:12px;border:1px solid var(--line-strong);background:var(--panel-card);display:flex;flex-direction:column;gap:8px;">
+          <strong style="font-size:13px;">Release Status</strong>
+          ${statusHtml}
+          ${u?.ok && u.updateAvailable ? `
+            <div style="display:flex;align-items:center;justify-content:space-between;gap:10px;margin-top:4px;">
+              <span id="updateProgressText" style="font-size:11.5px;color:var(--dim);">Ready to download ${u.assetName || 'release'}</span>
+              <button class="btn-acc" id="btnInstallUpdate">${u.downloadUrl ? `Download & Install v${u.latestVersion}` : 'Open Release Page'}</button>
+            </div>
+            <div class="update-progress-track"><div class="update-progress-fill" id="updateProgressFill"></div></div>
+          ` : ''}
+        </div>
+      `;
+      document.getElementById('inpUpdateRepo').oninput = e => { updaterPrefs.repo = e.target.value.trim(); saveUpdaterPrefs(); };
+      document.getElementById('chkAutoUpdate').onchange = e => { updaterPrefs.autoCheck = e.target.checked; saveUpdaterPrefs(); };
+      document.getElementById('btnCheckUpdates').onclick = async () => {
+        if (!window.streamShelfBridge?.checkForUpdates) return;
+        document.getElementById('btnCheckUpdates').textContent = 'Checking...';
+        state.updateInfo = await window.streamShelfBridge.checkForUpdates(updaterPrefs.repo);
+        renderSettingsSection('updates');
+      };
+      document.getElementById('btnInstallUpdate')?.addEventListener('click', async () => {
+        const btn = document.getElementById('btnInstallUpdate');
+        btn.disabled = true;
+        btn.textContent = 'Downloading...';
+        const res = await window.streamShelfBridge.downloadAndInstallUpdate(state.updateInfo);
+        if (!res?.ok) {
+          btn.disabled = false;
+          btn.textContent = 'Retry Install';
+          showToast('Update Error', res?.error || 'Download failed');
+        }
+      });
     } else {
       info.textContent = 'Every major StreamShelf action has a fast keyboard shortcut modeled on Boxshelf and Chatterino.';
       const rows = [
@@ -2780,7 +3011,8 @@
         [',', 'Open 3-Column Boxshelf Settings'],
         ['F', 'Toggle Fullscreen Window'],
         ['M', 'Mute / Unmute Active Alt HLS Stream'],
-        ['Esc', 'Close Active Modal / Drawer'],
+        ['Alt + E', 'Open Radial Emote Wheel'],
+        ['Esc', 'Close Active Modal / Drawer / Reply'],
         ['Chat Tab', 'Autocomplete @username or 7TV/BTTV/FFZ Emote'],
         ['Chat ↑ / ↓', 'Recall Previously Sent Messages'],
         ['Ctrl + Click Sidebar', 'Queue Stream Without Leaving Current Stream']
@@ -2827,6 +3059,7 @@
         <button class="set-nav-item" id="qmAdblock">Ad Shield, Alt Player & DNS</button>
         <button class="set-nav-item" id="qmChatterino">Chatterino, Auto-Claim & Mod</button>
         <button class="set-nav-item" id="qmNotif">Notification Settings</button>
+        <button class="set-nav-item" id="qmUpdates">Check for Updates</button>
         <button class="set-nav-item" id="qmShortcuts">Keyboard Shortcuts</button>
       `;
       document.getElementById('qmPrevTheme').onclick = () => { cycleTheme(-1); openDrawer('quick'); };
@@ -2837,6 +3070,7 @@
       document.getElementById('qmAdblock').onclick = () => { closeOverlays(); openSettings('adblock'); };
       document.getElementById('qmChatterino').onclick = () => { closeOverlays(); openSettings('chatterino'); };
       document.getElementById('qmNotif').onclick = () => { closeOverlays(); openSettings('notifications'); };
+      document.getElementById('qmUpdates').onclick = () => { closeOverlays(); openSettings('updates'); };
       document.getElementById('qmShortcuts').onclick = () => { closeOverlays(); openSettings('shortcuts'); };
     }
     document.getElementById('closeDrawer').onclick = closeOverlays;
@@ -2875,6 +3109,7 @@
     document.getElementById('settingsModal').classList.remove('open', 'peek-mode');
     document.getElementById('findModal').classList.remove('open');
     document.getElementById('drawerBackdrop').classList.remove('open');
+    closeEmoteWheel();
     closeUserCard();
   }
 
@@ -2891,7 +3126,17 @@
   document.querySelectorAll('.set-nav-item').forEach(b => b.onclick = () => renderSettingsSection(b.dataset.sec));
 
   document.addEventListener('keydown', e => {
-    if (e.key === 'Escape') { closeOverlays(); return; }
+    if (e.altKey && e.key.toLowerCase() === 'e') {
+      e.preventDefault();
+      if (document.getElementById('emoteWheelBackdrop').classList.contains('open')) closeEmoteWheel();
+      else openEmoteWheel();
+      return;
+    }
+    if (e.key === 'Escape') {
+      if (document.body.classList.contains('overlay-open') || document.getElementById('emoteWheelBackdrop').classList.contains('open')) closeOverlays();
+      else if (state.replyTarget) clearReplyTarget();
+      return;
+    }
     if (['INPUT', 'SELECT', 'TEXTAREA'].includes(document.activeElement.tagName)) return;
     if (e.key === '/') { e.preventDefault(); openFind(); }
     if (e.key === ',') { e.preventDefault(); openSettings('themes'); }

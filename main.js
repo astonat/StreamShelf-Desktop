@@ -1450,6 +1450,113 @@ ipcMain.handle('streamlink:launch', (_event, { url, quality = 'best' }) => {
   }
 });
 
+// ---------- DeckVault-Style GitHub Releases Auto-Updater ----------
+function compareSemver(a, b) {
+  const pa = String(a || '').replace(/^v/i, '').split('.').map(n => parseInt(n, 10) || 0);
+  const pb = String(b || '').replace(/^v/i, '').split('.').map(n => parseInt(n, 10) || 0);
+  for (let i = 0; i < 3; i++) {
+    const da = pa[i] || 0;
+    const db = pb[i] || 0;
+    if (da > db) return 1;
+    if (da < db) return -1;
+  }
+  return 0;
+}
+
+async function checkForUpdates(repoSlug) {
+  const currentVersion = app.getVersion();
+  const cleanRepo = String(repoSlug || '')
+    .trim()
+    .replace(/^https?:\/\/github\.com\//i, '')
+    .replace(/\.git$/i, '')
+    .replace(/\/+$/, '');
+
+  if (!cleanRepo || !/^[^/\s]+\/[^/\s]+$/.test(cleanRepo)) {
+    return { ok: false, currentVersion, error: 'Set a GitHub repo (owner/repo) in Settings → Updates.' };
+  }
+
+  try {
+    const res = await fetchWithTimeout(`https://api.github.com/repos/${cleanRepo}/releases/latest`, {
+      headers: {
+        'Accept': 'application/vnd.github+json',
+        'User-Agent': 'StreamShelf-Updater'
+      }
+    }, 8000);
+    if (!res.ok) {
+      return { ok: false, currentVersion, error: `GitHub API returned ${res.status}` };
+    }
+    const data = await res.json();
+    const latestVersion = String(data.tag_name || data.name || '').replace(/^v/i, '');
+    const updateAvailable = Boolean(latestVersion && compareSemver(latestVersion, currentVersion) > 0);
+    const asset = (data.assets || []).find(a => /\.exe$/i.test(a.name || '')) || null;
+    return {
+      ok: true,
+      currentVersion,
+      latestVersion,
+      updateAvailable,
+      releaseName: data.name || data.tag_name || '',
+      releaseNotes: String(data.body || '').slice(0, 1200),
+      releaseUrl: data.html_url || '',
+      downloadUrl: asset?.browser_download_url || '',
+      assetName: asset?.name || ''
+    };
+  } catch (err) {
+    return { ok: false, currentVersion, error: err.message };
+  }
+}
+
+async function downloadAndInstallUpdate({ downloadUrl, assetName, releaseUrl } = {}) {
+  if (!downloadUrl) {
+    if (releaseUrl && /^https:\/\//i.test(releaseUrl)) {
+      await shell.openExternal(releaseUrl);
+      return { ok: true, openedExternal: true };
+    }
+    return { ok: false, error: 'No installer download URL available.' };
+  }
+
+  try {
+    const res = await fetchWithTimeout(downloadUrl, {
+      headers: { 'User-Agent': 'StreamShelf-Updater' },
+      redirect: 'follow'
+    }, 120000);
+    if (!res.ok || !res.body) {
+      return { ok: false, error: `Download failed (${res.status})` };
+    }
+
+    const total = Number(res.headers.get('content-length') || 0);
+    const safeName = String(assetName || 'StreamShelf-Setup.exe').replace(/[^a-zA-Z0-9._-]/g, '_');
+    const destPath = path.join(app.getPath('temp'), safeName);
+    const writer = fs.createWriteStream(destPath);
+    const reader = res.body.getReader();
+    let downloaded = 0;
+
+    while (true) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      downloaded += value.length;
+      writer.write(Buffer.from(value));
+      const percent = total > 0 ? Math.min(100, Math.round((downloaded / total) * 100)) : 0;
+      mainWindow?.webContents.send('updater:progress', { percent, downloaded, total });
+    }
+
+    await new Promise((resolve, reject) => {
+      writer.on('finish', resolve);
+      writer.on('error', reject);
+      writer.end();
+    });
+
+    const openErr = await shell.openPath(destPath);
+    if (openErr) return { ok: false, error: openErr };
+    return { ok: true, filePath: destPath };
+  } catch (err) {
+    return { ok: false, error: err.message };
+  }
+}
+
+ipcMain.handle('updater:get-version', () => app.getVersion());
+ipcMain.handle('updater:check', (_e, repoSlug) => checkForUpdates(repoSlug));
+ipcMain.handle('updater:download-install', (_e, payload) => downloadAndInstallUpdate(payload || {}));
+
 app.whenReady().then(() => {
   createWindow();
   createTray();

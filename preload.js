@@ -30,5 +30,10 @@ contextBridge.exposeInMainWorld('streamShelfBridge', {
   sendNotification: (payload) => ipcRenderer.invoke('notify:send', payload),
   onNotificationClicked: (cb) => ipcRenderer.on('notify:clicked', (_e, data) => cb(data)),
   openExternal: (url) => ipcRenderer.invoke('external:open', url),
-  launchStreamlink: (url, quality) => ipcRenderer.invoke('streamlink:launch', { url, quality })
+  launchStreamlink: (url, quality) => ipcRenderer.invoke('streamlink:launch', { url, quality }),
+
+  getAppVersion: () => ipcRenderer.invoke('updater:get-version'),
+  checkForUpdates: (repo) => ipcRenderer.invoke('updater:check', repo),
+  downloadAndInstallUpdate: (payload) => ipcRenderer.invoke('updater:download-install', payload),
+  onUpdateProgress: (cb) => ipcRenderer.on('updater:progress', (_e, p) => cb(p))
 });
