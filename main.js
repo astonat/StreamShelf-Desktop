@@ -440,7 +440,9 @@ function startLocalServer() {
                 } catch (_e) {}
               }
               if (!swapped) {
-                finalPlaylist = analyzed.keptSegments > 0 ? analyzed.text : raw;
+                // NEVER fall back to raw ad-filled playlist when Ad Shield is enabled;
+                // return the stripped playlist (0 ad segments) so hls.js holds cleanly until live resumes.
+                finalPlaylist = analyzed.text;
               }
             } else if (channelAdActive.get(ch)) {
               channelAdActive.set(ch, false);

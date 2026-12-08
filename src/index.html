@@ -1278,10 +1278,17 @@
   }, 10000);
 
   // Real PurpleTV Channel Points Auto-Claim Loop (every 75s while watching a Twitch stream)
-  async function runPurpleTvAutoClaim() {
-    if (!chatPrefs.autoClaim || !state.auth.twitch.loggedIn || !window.streamShelfBridge) return;
+  async function runPurpleTvAutoClaim(manual = false) {
+    if (!chatPrefs.autoClaim && !manual) return;
+    if (!state.auth.twitch.loggedIn || !window.streamShelfBridge) {
+      if (manual) showToast('Auto-Claim', 'Sign in to Twitch first');
+      return;
+    }
     const ch = state.currentItem?.platform === 'twitch' ? state.currentItem.channel : state.activeChatChannel;
-    if (!ch) return;
+    if (!ch) {
+      if (manual) showToast('Auto-Claim', 'Open a Twitch channel first');
+      return;
+    }
     const res = await window.streamShelfBridge.tryAutoClaim(ch);
     if (res?.ok) {
       if (typeof res.balance === 'number') state.pointsBalance = res.balance;
@@ -1289,12 +1296,16 @@
       const lbl = document.getElementById('ptsStripLabel');
       if (lbl) lbl.textContent = state.pointsBalance !== null ? `${state.pointsBalance.toLocaleString()} pts (+${state.pointsClaimed})` : `Auto-Claim (+${state.pointsClaimed})`;
       if (res.claimed) {
-        if (notifPrefs.inAppToasts) showToast('PurpleTV Auto-Claim', `+50 Channel Points claimed in #${ch}`);
+        if (notifPrefs.inAppToasts || manual) showToast('PurpleTV Auto-Claim', `+50 Channel Points claimed in #${ch}`);
         if (notifPrefs.purpleTvAlerts) pushAlert(`+50 Points Claimed (#${ch})`, `Balance: ${(state.pointsBalance || 0).toLocaleString()} pts`, ch);
+      } else if (manual) {
+        showToast('PurpleTV Auto-Claim', state.pointsBalance !== null ? `Active in #${ch} • ${state.pointsBalance.toLocaleString()} pts (no bonus chest ready yet)` : `Active in #${ch} • watching for bonus`);
       }
     }
   }
-  setInterval(runPurpleTvAutoClaim, 75000);
+  document.getElementById('ptsStripLabel')?.addEventListener('click', () => runPurpleTvAutoClaim(true));
+  if (document.getElementById('ptsStripLabel')) document.getElementById('ptsStripLabel').style.cursor = 'pointer';
+  setInterval(() => runPurpleTvAutoClaim(false), 75000);
 
   function pushAlert(title, body, channel = '') {
     const t = new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
