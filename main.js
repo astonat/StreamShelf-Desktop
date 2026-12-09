@@ -138,40 +138,49 @@ async function fetchUsherMaster(cleanCh, playerType) {
   return txt.includes('#EXTM3U') ? txt : null;
 }
 
-// Resolve a clean backup variant URL (live ad-free proxies first, then embed/popout/autoplay) used ONLY during an ad break
-async function getCleanBackupVariantUrl(cleanCh) {
+// Resolve a clean backup variant URL (embed/popout/autoplay low-res first, then alternate proxies) used ONLY during an ad break
+async function getCleanBackupVariantUrl(cleanCh, excludeHost = '') {
   const cached = cleanBackupCache.get(cleanCh);
   if (cached && cached.expiresAt > Date.now()) return cached.url;
 
-  const proxyBackups = [
-    `https://eu.luminous.dev/live/${cleanCh}?allow_source=true&fast_bread=true&dt=2`,
-    `https://as.luminous.dev/live/${cleanCh}?allow_source=true&fast_bread=true&dt=2`
-  ];
-  for (const pUrl of proxyBackups) {
-    try {
-      const r = await fetchWithTimeout(pUrl, { headers: { 'User-Agent': NATIVE_UA } }, 4500);
-      if (r.ok) {
-        const master = await r.text();
-        if (master.includes('#EXTM3U')) {
-          const urls = master.split('\n').map(l => l.trim()).filter(l => l.startsWith('http'));
-          if (urls.length > 0) {
-            const pick = urls[0];
-            cleanBackupCache.set(cleanCh, { url: pick, expiresAt: Date.now() + 90000 });
-            return pick;
-          }
-        }
-      }
-    } catch (_e) {}
-  }
-
+  const candidates = [];
   for (const pType of ['embed', 'popout', 'autoplay']) {
     try {
       const master = await fetchUsherMaster(cleanCh, pType);
       if (!master) continue;
       const urls = master.split('\n').map(l => l.trim()).filter(l => l.startsWith('http'));
       if (urls.length > 0) {
-        // Pick a reliable mid/lower quality stream from backup (e.g. 480p/360p) which typically has zero prerolls
+        // Pick a reliable mid/lower quality stream (e.g. 480p/360p) which typically has zero prerolls/midrolls
         const pick = urls[Math.min(urls.length - 1, Math.max(0, urls.length - 2))];
+        candidates.push(pick);
+      }
+    } catch (_e) {}
+  }
+
+  for (const pUrl of [
+    `https://eu2.luminous.dev/live/${cleanCh}?allow_source=true&fast_bread=true&dt=2`,
+    `https://as.luminous.dev/live/${cleanCh}?allow_source=true&fast_bread=true&dt=2`
+  ]) {
+    try {
+      if (excludeHost && pUrl.includes(excludeHost)) continue;
+      const r = await fetchWithTimeout(pUrl, { headers: { 'User-Agent': NATIVE_UA } }, 4000);
+      if (r.ok) {
+        const master = await r.text();
+        if (master.includes('#EXTM3U')) {
+          const urls = master.split('\n').map(l => l.trim()).filter(l => l.startsWith('http'));
+          if (urls.length > 0) candidates.push(urls[Math.min(urls.length - 1, Math.max(0, urls.length - 2))]);
+        }
+      }
+    } catch (_e) {}
+  }
+
+  for (const pick of candidates) {
+    try {
+      const r = await fetchWithTimeout(pick, { headers: { 'User-Agent': NATIVE_UA } }, 3500);
+      if (!r.ok) continue;
+      const raw = await r.text();
+      const analyzed = analyzeAndStripTwitchAds(raw, pick);
+      if (analyzed.keptSegments > 0) {
         cleanBackupCache.set(cleanCh, { url: pick, expiresAt: Date.now() + 90000 });
         return pick;
       }
@@ -425,17 +434,20 @@ function startLocalServer() {
                 };
 
                 try {
-                  let backupUrl = await getCleanBackupVariantUrl(ch);
+                  const targetHost = new URL(target).hostname;
+                  let backupUrl = await getCleanBackupVariantUrl(ch, targetHost);
                   let cleanText = await tryFetchCleanBackup(backupUrl);
                   if (!cleanText) {
                     cleanBackupCache.delete(ch);
-                    backupUrl = await getCleanBackupVariantUrl(ch);
+                    backupUrl = await getCleanBackupVariantUrl(ch, targetHost);
                     cleanText = await tryFetchCleanBackup(backupUrl);
                   }
                   if (cleanText) {
                     finalPlaylist = cleanText;
                     swapped = true;
                     runtimeStats.adSwaps++;
+                    // Swap succeeded with clean backup stream — keep video visible & unmuted!
+                    mainWindow?.webContents.send('adshield:event', { channel: ch, active: false, stats: runtimeStats });
                   }
                 } catch (_e) {}
               }
