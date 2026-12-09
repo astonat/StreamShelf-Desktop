@@ -1,7 +1,7 @@
 {
   "name": "streamshelf",
   "productName": "StreamShelf",
-  "version": "2.1.3",
+  "version": "2.1.4",
   "description": "Full-fledged Boxshelf Beta 14 desktop Twitch & YouTube studio player with Dual-Stream Ad Shield, Multi-View (1x/2-Up/4-Up), Collapsible Followed Sidebar, VODs & Clips, Real PurpleTV Auto-Claim, Chatterino Tab-Complete & Mod Tools, and 25 Themes.",
   "main": "main.js",
   "scripts": {

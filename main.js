@@ -418,10 +418,6 @@ function startLocalServer() {
             const analyzed = analyzeAndStripTwitchAds(raw, target);
             if (analyzed.adDetected) {
               runtimeStats.adsBlocked++;
-              if (!channelAdActive.get(ch)) {
-                channelAdActive.set(ch, true);
-                mainWindow?.webContents.send('adshield:event', { channel: ch, active: true, stats: runtimeStats });
-              }
               // VAFT Dual-Stream Auto-Swap: if primary window is filled with ads, swap to clean backup stream!
               if (ch && analyzed.keptSegments < 2) {
                 const tryFetchCleanBackup = async (bUrl) => {
@@ -443,18 +439,26 @@ function startLocalServer() {
                     cleanText = await tryFetchCleanBackup(backupUrl);
                   }
                   if (cleanText) {
-                    finalPlaylist = cleanText;
+                    // Add discontinuity before the first segment so hls.js transitions cleanly to 480p/360p
+                    finalPlaylist = cleanText.replace(/(#EXTINF)/, '#EXT-X-DISCONTINUITY\n$1');
                     swapped = true;
                     runtimeStats.adSwaps++;
-                    // Swap succeeded with clean backup stream — keep video visible & unmuted!
-                    mainWindow?.webContents.send('adshield:event', { channel: ch, active: false, stats: runtimeStats });
                   }
                 } catch (_e) {}
               }
+
               if (!swapped) {
-                // NEVER fall back to raw ad-filled playlist when Ad Shield is enabled;
-                // return the stripped playlist (0 ad segments) so hls.js holds cleanly until live resumes.
+                // NEVER fall back to raw ad-filled playlist when Ad Shield is enabled
                 finalPlaylist = analyzed.text;
+              }
+
+              const shouldBlank = !swapped && analyzed.keptSegments === 0;
+              if (shouldBlank && !channelAdActive.get(ch)) {
+                channelAdActive.set(ch, true);
+                mainWindow?.webContents.send('adshield:event', { channel: ch, active: true, stats: runtimeStats });
+              } else if (!shouldBlank && channelAdActive.get(ch)) {
+                channelAdActive.set(ch, false);
+                mainWindow?.webContents.send('adshield:event', { channel: ch, active: false, stats: runtimeStats });
               }
             } else if (channelAdActive.get(ch)) {
               channelAdActive.set(ch, false);
