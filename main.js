@@ -2,7 +2,9 @@ const { app, BrowserWindow, ipcMain, session, Notification, shell, Tray, Menu, n
 const path = require('path');
 const fs = require('fs');
 const http = require('http');
+const https = require('https');
 const net = require('net');
+const tls = require('tls');
 const { spawn } = require('child_process');
 
 let mainWindow = null;
@@ -125,7 +127,50 @@ async function getTwitchPlaybackToken(channel, playerType = 'embed') {
   return json?.data?.streamPlaybackAccessToken || null;
 }
 
-async function fetchUsherMaster(cleanCh, playerType) {
+async function fetchViaHttpProxy(targetUrl, proxySpec, timeoutMs = 5000) {
+  const clean = String(proxySpec || '').trim().replace(/^httpproxy:\/\//i, 'http://');
+  const pUrl = new URL(clean.includes('://') ? clean : `http://${clean}`);
+  const tUrl = new URL(targetUrl);
+  const proxyHost = pUrl.hostname;
+  const proxyPort = Number(pUrl.port || 80);
+  const targetPort = Number(tUrl.port || 443);
+
+  return new Promise((resolve, reject) => {
+    const timer = setTimeout(() => { try { sock.destroy(); } catch (_e) {} reject(new Error('Proxy timeout')); }, timeoutMs);
+    const sock = net.connect(proxyPort, proxyHost, () => {
+      sock.write(`CONNECT ${tUrl.hostname}:${targetPort} HTTP/1.1\r\nHost: ${tUrl.hostname}:${targetPort}\r\n\r\n`);
+    });
+    sock.once('error', (err) => { clearTimeout(timer); reject(err); });
+    sock.once('data', (chunk) => {
+      const head = chunk.toString('utf8');
+      if (!/^HTTP\/1\.[01] 200/i.test(head)) {
+        clearTimeout(timer);
+        sock.destroy();
+        reject(new Error(`Proxy CONNECT failed: ${head.split('\r\n')[0]}`));
+        return;
+      }
+      const tlsSock = tls.connect({ socket: sock, servername: tUrl.hostname }, () => {
+        const req = https.request({
+          hostname: tUrl.hostname,
+          port: targetPort,
+          path: tUrl.pathname + tUrl.search,
+          method: 'GET',
+          createConnection: () => tlsSock,
+          headers: { 'User-Agent': NATIVE_UA, 'Host': tUrl.hostname }
+        }, (res) => {
+          let body = '';
+          res.on('data', (d) => { body += d; });
+          res.on('end', () => { clearTimeout(timer); resolve({ ok: res.statusCode >= 200 && res.statusCode < 300, status: res.statusCode, text: async () => body }); });
+        });
+        req.on('error', (e) => { clearTimeout(timer); reject(e); });
+        req.end();
+      });
+      tlsSock.on('error', (e) => { clearTimeout(timer); reject(e); });
+    });
+  });
+}
+
+async function fetchUsherMaster(cleanCh, playerType, httpProxySpec = '') {
   const tok = await getTwitchPlaybackToken(cleanCh, playerType);
   if (!tok || !tok.value || !tok.signature) return null;
   const p = Math.floor(Math.random() * 9999999);
@@ -133,7 +178,9 @@ async function fetchUsherMaster(cleanCh, playerType) {
     `https://usher.ttvnw.net/api/channel/hls/${cleanCh}.m3u8` +
     `?allow_source=true&allow_audio_only=true&fast_bread=true&player_backend=mediaplayer` +
     `&sig=${encodeURIComponent(tok.signature)}&token=${encodeURIComponent(tok.value)}&p=${p}`;
-  const r = await fetchWithTimeout(usherUrl, { headers: { 'User-Agent': NATIVE_UA } }, 5500);
+  const r = httpProxySpec
+    ? await fetchViaHttpProxy(usherUrl, httpProxySpec, 5000)
+    : await fetchWithTimeout(usherUrl, { headers: { 'User-Agent': NATIVE_UA } }, 5500);
   if (!r.ok) return null;
   const txt = await r.text();
   return txt.includes('#EXTM3U') ? txt : null;
@@ -195,30 +242,49 @@ async function resolveTwitchMasterPlaylist(channel, useProxy = true) {
   let playlistText = null;
   let sourceUsed = 'direct';
 
-  // Stage 1: Multi-Proxy Ad-Free Chain (only live, healthy proxies)
+  // Stage 1: ttv-lol-pro HTTP CONNECT proxies + Luminous Ad-Free Chain
   if (useProxy) {
-    const proxyUrls = [];
-    if (netConfig.customHlsProxy && netConfig.customHlsProxy.trim()) {
-      const tpl = netConfig.customHlsProxy.trim();
-      proxyUrls.push(tpl.includes('{channel}') ? tpl.replace(/\{channel\}/g, cleanCh) : `${tpl.replace(/\/$/, '')}/${cleanCh}`);
-    }
-    proxyUrls.push(
-      `https://eu.luminous.dev/live/${cleanCh}?allow_source=true&fast_bread=true&dt=2`,
-      `https://as.luminous.dev/live/${cleanCh}?allow_source=true&fast_bread=true&dt=2`
-    );
-
-    for (const pUrl of proxyUrls) {
+    const custom = (netConfig.customHlsProxy || '').trim();
+    if (custom && /^httpproxy:\/\//i.test(custom)) {
       try {
-        const r = await fetchWithTimeout(pUrl, { headers: { 'User-Agent': NATIVE_UA } }, 6000);
-        if (r.ok) {
-          const txt = await r.text();
-          if (txt.includes('#EXTM3U') && txt.includes('#EXT-X-STREAM-INF')) {
-            playlistText = txt;
-            sourceUsed = new URL(pUrl).hostname;
-            break;
-          }
-        }
+        const txt = await fetchUsherMaster(cleanCh, 'site', custom);
+        if (txt) { playlistText = txt; sourceUsed = 'custom-ttvlol-proxy'; }
       } catch (_e) {}
+    }
+
+    if (!playlistText) {
+      for (const ttvProxy of ['httpproxy://chromium.api.cdn-perfprod.com:2023', 'httpproxy://firefox.api.cdn-perfprod.com:2023']) {
+        try {
+          const txt = await fetchUsherMaster(cleanCh, 'site', ttvProxy);
+          if (txt) { playlistText = txt; sourceUsed = 'ttvlol-perfprod'; break; }
+        } catch (_e) {}
+      }
+    }
+
+    if (!playlistText) {
+      const proxyUrls = [];
+      if (custom && !/^httpproxy:\/\//i.test(custom)) {
+        proxyUrls.push(custom.includes('{channel}') ? custom.replace(/\{channel\}/g, cleanCh) : `${custom.replace(/\/$/, '')}/${cleanCh}`);
+      }
+      proxyUrls.push(
+        `https://eu2.luminous.dev/live/${cleanCh}?allow_source=true&fast_bread=true&dt=2`,
+        `https://eu.luminous.dev/live/${cleanCh}?allow_source=true&fast_bread=true&dt=2`,
+        `https://as.luminous.dev/live/${cleanCh}?allow_source=true&fast_bread=true&dt=2`
+      );
+
+      for (const pUrl of proxyUrls) {
+        try {
+          const r = await fetchWithTimeout(pUrl, { headers: { 'User-Agent': NATIVE_UA } }, 5500);
+          if (r.ok) {
+            const txt = await r.text();
+            if (txt.includes('#EXTM3U') && txt.includes('#EXT-X-STREAM-INF')) {
+              playlistText = txt;
+              sourceUsed = new URL(pUrl).hostname;
+              break;
+            }
+          }
+        } catch (_e) {}
+      }
     }
   }
 
