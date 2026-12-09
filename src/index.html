@@ -1383,11 +1383,6 @@
       if (window.streamShelfBridge.getAppVersion) {
         state.appVersion = await window.streamShelfBridge.getAppVersion();
       }
-      // Keep all pinned Chatterino channels connected in the background from startup
-      state.pinnedChannels.forEach((ch, idx) => {
-        if (idx === 0 && !state.activeChatChannel) state.activeChatChannel = ch;
-        connectIrcPane('primary', ch, ch === state.activeChatChannel);
-      });
       if (window.streamShelfBridge.setDiscordRpcEnabled) {
         await window.streamShelfBridge.setDiscordRpcEnabled(discordRpcEnabled);
       }
@@ -1430,6 +1425,11 @@
       }
       const status = await window.streamShelfBridge.getAuthStatus();
       await applyAuthStatus(status);
+      // Connect all pinned Chatterino channels AFTER auth is loaded so they join signed-in (not Read-Only)
+      state.pinnedChannels.forEach((ch, idx) => {
+        if (idx === 0 && !state.activeChatChannel) state.activeChatChannel = ch;
+        connectIrcPane('primary', ch, ch === state.activeChatChannel);
+      });
     } else renderShelf();
   }
 
@@ -2231,7 +2231,7 @@
     btn.onclick = async () => {
       const act = btn.dataset.roomact, ch = state.activeChatChannel;
       if (!ch) return;
-      const box = document.getElementById('chatMessagesPrimary');
+      const box = getActivePrimaryBox();
       if (act === 'clear') await runModAction(box, { action: 'clear', channelLogin: ch });
       else { const meta = state.roomMeta[ch] || (state.roomMeta[ch] = {}); meta[act] = !meta[act]; await runModAction(box, { action: act, channelLogin: ch, enabled: meta[act] }); }
     };
