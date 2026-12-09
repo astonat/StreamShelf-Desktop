@@ -2449,6 +2449,10 @@
       });
       hls.on(Hls.Events.ERROR, (_e, data) => {
         if (data.fatal && showHud) {
+          if (state.adShieldSwapping) {
+            setTimeout(() => { try { hls.startLoad(); } catch (_err) {} }, 1200);
+            return;
+          }
           const badge = container.querySelector('#hlsSrcBadge');
           if (badge) badge.textContent = 'Alt HLS offline — switching to Embed...';
           setTimeout(() => { if (state.currentItem?.channel === channel && state.activeEngine === 'hls' && state.multiLayout === 1) mountSinglePlayer(state.currentItem, 'embed'); }, 1100);

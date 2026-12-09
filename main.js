@@ -29,6 +29,7 @@ const runtimeStats = {
 // Cache backup clean variant playlist URL per channel for instant ad-break swapping
 const cleanBackupCache = new Map(); // channel -> { url, expiresAt }
 const channelAdActive = new Map();  // channel -> boolean
+const lastCleanSegment = new Map(); // channel -> { extinf, url }
 
 const AD_BLOCK_PATTERNS = [
   /doubleclick\.net/i,
@@ -450,6 +451,10 @@ function startLocalServer() {
               if (!swapped) {
                 // NEVER fall back to raw ad-filled playlist when Ad Shield is enabled
                 finalPlaylist = analyzed.text;
+                if (analyzed.keptSegments === 0 && ch && lastCleanSegment.has(ch)) {
+                  const hold = lastCleanSegment.get(ch);
+                  finalPlaylist = `${analyzed.text.trimEnd()}\n#EXT-X-DISCONTINUITY\n${hold.extinf}\n${hold.url}\n`;
+                }
               }
 
               const shouldBlank = !swapped && analyzed.keptSegments === 0;
@@ -460,9 +465,15 @@ function startLocalServer() {
                 channelAdActive.set(ch, false);
                 mainWindow?.webContents.send('adshield:event', { channel: ch, active: false, stats: runtimeStats });
               }
-            } else if (channelAdActive.get(ch)) {
-              channelAdActive.set(ch, false);
-              mainWindow?.webContents.send('adshield:event', { channel: ch, active: false, stats: runtimeStats });
+            } else {
+              if (ch) {
+                const m = raw.match(/(#EXTINF:[^\r\n]+)\r?\n(https?:\/\/[^\r\n]+)/);
+                if (m) lastCleanSegment.set(ch, { extinf: m[1], url: m[2] });
+              }
+              if (channelAdActive.get(ch)) {
+                channelAdActive.set(ch, false);
+                mainWindow?.webContents.send('adshield:event', { channel: ch, active: false, stats: runtimeStats });
+              }
             }
           }
 
