@@ -451,6 +451,9 @@
   .purpletv-strip { display: flex; align-items: center; justify-content: space-between; gap: 6px; padding: 6px 11px; border-bottom: 1px solid var(--line); background: var(--hl); font-size: 11px; }
   .irc-status { font-family: var(--mono); font-size: 10.5px; color: var(--acc2); }
   .chat-messages { flex: 1; overflow-y: auto; padding: 8px 10px; display: flex; flex-direction: column; gap: 2px; font-size: var(--chat-font-size); line-height: 1.42; user-select: text; scrollbar-width: thin; scrollbar-color: var(--line-strong) transparent; }
+  #chatMessagesPrimary { display: flex; flex-direction: column; overflow: hidden; padding: 0; }
+  .chat-room-box { flex: 1; overflow-y: auto; padding: 8px 10px; display: none; flex-direction: column; gap: 2px; font-size: var(--chat-font-size); line-height: 1.42; user-select: text; scrollbar-width: thin; scrollbar-color: var(--line-strong) transparent; }
+  .chat-room-box.active { display: flex; }
   .chat-msg { padding: var(--chat-pad-y) 8px; border-radius: 6px; border-left: 2px solid transparent; word-break: break-word; }
   .chat-msg.filtered-out { display: none; }
   body.chat-alt-bg .chat-msg:nth-child(even) { background: rgba(255,255,255,0.022); }
@@ -744,6 +747,7 @@
                 <button class="mini-dock-btn" id="btnShot" title="Capture Frame PNG (Alt HLS)">Snap</button>
                 <button class="mini-dock-btn" id="btnClipStream" title="Record 15s Instant Clip (Shift+Click: Twitch Clip)">Clip</button>
                 <button class="mini-dock-btn" id="btnNextQueue" style="display:none;">Next ▶</button>
+                <button class="mini-dock-btn" id="btnJumpLive" title="Snap to Live Edge">● LIVE</button>
                 <button class="mini-dock-btn" id="btnReloadPlayer">↻</button>
                 <button class="mini-dock-btn danger" id="btnCloseStream">✕ Close</button>
                 <button class="mini-dock-btn" id="btnToggleChat">Chat</button>
@@ -1210,6 +1214,7 @@
   };
 
   let primaryWs = null, secondaryWs = null;
+  const primaryChatRooms = new Map(); // channel -> { ws, box, statusText }
   let activeHlsInstances = [];
   let activeVideoEl = null;
   let boostCtx = null, boostGainNode = null;
@@ -1378,6 +1383,11 @@
       if (window.streamShelfBridge.getAppVersion) {
         state.appVersion = await window.streamShelfBridge.getAppVersion();
       }
+      // Keep all pinned Chatterino channels connected in the background from startup
+      state.pinnedChannels.forEach((ch, idx) => {
+        if (idx === 0 && !state.activeChatChannel) state.activeChatChannel = ch;
+        connectIrcPane('primary', ch, ch === state.activeChatChannel);
+      });
       if (window.streamShelfBridge.setDiscordRpcEnabled) {
         await window.streamShelfBridge.setDiscordRpcEnabled(discordRpcEnabled);
       }
@@ -1791,17 +1801,174 @@
     document.getElementById('emoteTray').classList.remove('open');
   }
 
-  // ---------- Live Twitch IRC + Chatterino Power-Ups ----------
-  function connectIrcPane(which, channel) {
+  // ---------- Live Twitch IRC + Chatterino Power-Ups (Persistent Per-Channel Rooms) ----------
+  function getActivePrimaryBox() {
+    const room = primaryChatRooms.get((state.activeChatChannel || '').toLowerCase());
+    return room ? room.box : document.getElementById('chatMessagesPrimary');
+  }
+
+  function pruneDisconnectedUnpinnedRooms() {
+    const keepSet = new Set(getVisibleChatChannels());
+    for (const [ch, room] of primaryChatRooms.entries()) {
+      if (!keepSet.has(ch)) {
+        try { room.ws?.close(); } catch (_e) {}
+        try { room.box?.remove(); } catch (_e) {}
+        primaryChatRooms.delete(ch);
+      }
+    }
+  }
+
+  function connectIrcPane(which, channel, makeVisible = true) {
     const cleanCh = (channel || '').toLowerCase().replace(/^#/, '').trim();
     const isSec = which === 'secondary';
-    const box = document.getElementById(isSec ? 'chatMessagesSecondary' : 'chatMessagesPrimary');
+    const hostBox = document.getElementById(isSec ? 'chatMessagesSecondary' : 'chatMessagesPrimary');
     const statusEl = document.getElementById(isSec ? 'ircStatusSecondary' : 'ircStatusPrimary');
     const labelEl = document.getElementById(isSec ? 'secondaryChanLabel' : 'primaryChanLabel');
 
-    if (isSec && secondaryWs) { try { secondaryWs.close(); } catch (_e) {} secondaryWs = null; }
-    if (!isSec && primaryWs) { try { primaryWs.close(); } catch (_e) {} primaryWs = null; }
-    box.innerHTML = '';
+    if (!isSec) {
+      if (!cleanCh) {
+        primaryChatRooms.forEach(r => r.box.classList.remove('active'));
+        labelEl.textContent = '#none';
+        statusEl.textContent = 'Idle';
+        primaryWs = null;
+        return;
+      }
+
+      const existing = primaryChatRooms.get(cleanCh);
+      if (existing && existing.ws && (existing.ws.readyState === WebSocket.OPEN || existing.ws.readyState === WebSocket.CONNECTING)) {
+        if (makeVisible) {
+          primaryChatRooms.forEach((r, k) => r.box.classList.toggle('active', k === cleanCh));
+          primaryWs = existing.ws;
+          labelEl.textContent = `#${cleanCh}`;
+          statusEl.textContent = existing.statusText || 'Live';
+          if (!state.manualPaused) existing.box.scrollTop = existing.box.scrollHeight;
+        }
+        return;
+      }
+
+      let roomBox = existing?.box;
+      if (!roomBox) {
+        roomBox = document.createElement('div');
+        roomBox.className = 'chat-room-box';
+        roomBox.addEventListener('mouseenter', () => { if (chatPrefs.pauseOnHover && state.activeChatChannel === cleanCh) state.primaryPaused = true; });
+        roomBox.addEventListener('mouseleave', () => {
+          if (state.activeChatChannel === cleanCh && !state.manualPaused && roomBox.scrollHeight - roomBox.scrollTop - roomBox.clientHeight < 60) {
+            state.primaryPaused = false;
+            document.getElementById('pausePillPrimary').classList.remove('show');
+          }
+        });
+        roomBox.addEventListener('scroll', () => {
+          if (state.activeChatChannel !== cleanCh || state.manualPaused) return;
+          const near = roomBox.scrollHeight - roomBox.scrollTop - roomBox.clientHeight < 40;
+          state.primaryPaused = !near;
+          document.getElementById('pausePillPrimary').classList.toggle('show', !near);
+        });
+        hostBox.appendChild(roomBox);
+      }
+      if (makeVisible) {
+        primaryChatRooms.forEach((r) => r.box.classList.remove('active'));
+        roomBox.classList.add('active');
+        labelEl.textContent = `#${cleanCh}`;
+        statusEl.textContent = 'Connecting...';
+      }
+      if (!state.roomMeta[cleanCh]) state.roomMeta[cleanCh] = { roomId: '', slow: false, subs: false, emoteonly: false, followers: false };
+
+      const ws = new WebSocket('wss://irc-ws.chat.twitch.tv:443');
+      const roomObj = { ws, box: roomBox, statusText: 'Connecting...' };
+      primaryChatRooms.set(cleanCh, roomObj);
+      if (makeVisible) primaryWs = ws;
+
+      ws.onopen = () => {
+        ws.send('CAP REQ :twitch.tv/tags twitch.tv/commands');
+        if (state.auth.twitch.loggedIn && state.auth.twitch.token && state.auth.twitch.username) {
+          ws.send(`PASS oauth:${state.auth.twitch.token}`);
+          ws.send(`NICK ${state.auth.twitch.username.toLowerCase()}`);
+        } else {
+          ws.send('PASS SCHMOOPIIE');
+          ws.send(`NICK justinfan${Math.floor(10000 + Math.random() * 80000)}`);
+        }
+        ws.send(`JOIN #${cleanCh}`);
+        roomObj.statusText = state.auth.twitch.loggedIn ? `Live (${state.auth.twitch.username})` : 'Read-Only';
+        if (state.activeChatChannel === cleanCh) statusEl.textContent = roomObj.statusText;
+        appendSysMsg(roomBox, `Joined #${cleanCh}`);
+        setTimeout(runPurpleTvAutoClaim, 2500);
+        setTimeout(() => refreshPollsAndPredictions(cleanCh), 1200);
+      };
+
+      ws.onmessage = (ev) => {
+        for (const line of ev.data.split('\r\n')) {
+          if (!line) continue;
+          if (line.startsWith('PING')) { ws.send('PONG :tmi.twitch.tv'); continue; }
+          if (line.includes(' ROOMSTATE ')) {
+            const roomMatch = line.match(/room-id=(\d+)/);
+            if (roomMatch) { state.roomMeta[cleanCh].roomId = roomMatch[1]; loadChannelEmotes(roomMatch[1], roomBox, cleanCh); }
+            continue;
+          }
+          if (line.includes(' CLEARMSG ')) {
+            const idMatch = line.match(/target-msg-id=([^; ]+)/);
+            if (idMatch) {
+              const el = roomBox.querySelector(`[data-msgid="${idMatch[1]}"]`);
+              if (el) { if (chatPrefs.keepDeleted) el.classList.add('deleted'); else el.remove(); }
+            }
+            continue;
+          }
+          if (line.includes(' PRIVMSG ')) {
+            const tagsPart = line.startsWith('@') ? line.slice(1, line.indexOf(' ')) : '';
+            const tags = {};
+            tagsPart.split(';').forEach(p => { const [k, v] = p.split('='); if (k) tags[k] = v || ''; });
+            const msgMatch = line.match(/PRIVMSG #[^ ]+ :(.*)$/);
+            if (!msgMatch) continue;
+            const loginMatch = line.match(/:([^!]+)!/);
+            const login = loginMatch ? loginMatch[1].toLowerCase() : (tags['display-name'] || 'viewer').toLowerCase();
+            const user = tags['display-name'] || login;
+            const color = tags['color'] || 'var(--acc2)';
+            const badges = tags['badges'] || '';
+            let badgeType = '', badgeText = '';
+            if (badges.includes('broadcaster')) { badgeType = 'host'; badgeText = 'HOST'; }
+            else if (badges.includes('moderator')) { badgeType = 'mod'; badgeText = 'MOD'; }
+            else if (badges.includes('vip')) { badgeType = 'vip'; badgeText = 'VIP'; }
+            else if (badges.includes('subscriber')) { badgeType = 'sub'; badgeText = 'SUB'; }
+
+            const rawText = msgMatch[1];
+            state.recentChatters.add(login);
+            if (state.recentChatters.size > 300) { const first = state.recentChatters.values().next().value; state.recentChatters.delete(first); }
+
+            const hist = state.userMsgHistory.get(login) || [];
+            hist.push(`${new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })} ${rawText}`);
+            if (hist.length > 15) hist.shift();
+            state.userMsgHistory.set(login, hist);
+
+            const hlTerms = (chatPrefs.highlights || '').split(',').map(s => s.trim().toLowerCase()).filter(Boolean);
+            if (state.auth.twitch.username) hlTerms.push(state.auth.twitch.username.toLowerCase());
+            const isMention = hlTerms.some(term => term && rawText.toLowerCase().includes(term));
+            const replyParentName = tags['reply-parent-display-name'] || '';
+            const replyParentBody = (tags['reply-parent-msg-body'] || '').replace(/\\s/g, ' ');
+
+            appendChat(roomBox, user, color, rawText, { channel: cleanCh, login, userId: tags['user-id'] || '', msgId: tags['id'] || '', badgeType, badgeText, mention: isMention, replyParentName, replyParentBody }, state.activeChatChannel === cleanCh);
+          }
+        }
+      };
+      ws.onerror = () => {
+        roomObj.statusText = 'IRC Error';
+        if (state.activeChatChannel === cleanCh) statusEl.textContent = 'IRC Error';
+      };
+      ws.onclose = () => {
+        const cur = primaryChatRooms.get(cleanCh);
+        if (cur && cur.ws === ws && getVisibleChatChannels().includes(cleanCh)) {
+          cur.statusText = 'Reconnecting...';
+          if (state.activeChatChannel === cleanCh) statusEl.textContent = 'Reconnecting...';
+          setTimeout(() => {
+            if (getVisibleChatChannels().includes(cleanCh) && primaryChatRooms.get(cleanCh)?.ws === ws) {
+              connectIrcPane('primary', cleanCh, state.activeChatChannel === cleanCh);
+            }
+          }, 2500);
+        }
+      };
+      return;
+    }
+
+    if (secondaryWs) { try { secondaryWs.close(); } catch (_e) {} secondaryWs = null; }
+    hostBox.innerHTML = '';
     if (!cleanCh) { labelEl.textContent = '#none'; statusEl.textContent = 'Idle'; return; }
 
     labelEl.textContent = `#${cleanCh}`;
@@ -1809,7 +1976,7 @@
     if (!state.roomMeta[cleanCh]) state.roomMeta[cleanCh] = { roomId: '', slow: false, subs: false, emoteonly: false, followers: false };
 
     const ws = new WebSocket('wss://irc-ws.chat.twitch.tv:443');
-    if (isSec) secondaryWs = ws; else primaryWs = ws;
+    secondaryWs = ws;
 
     ws.onopen = () => {
       ws.send('CAP REQ :twitch.tv/tags twitch.tv/commands');
@@ -1822,11 +1989,7 @@
       }
       ws.send(`JOIN #${cleanCh}`);
       statusEl.textContent = state.auth.twitch.loggedIn ? `Live (${state.auth.twitch.username})` : 'Read-Only';
-      appendSysMsg(box, `Joined #${cleanCh}`);
-      if (!isSec) {
-        setTimeout(runPurpleTvAutoClaim, 2500);
-        setTimeout(() => refreshPollsAndPredictions(cleanCh), 1200);
-      }
+      appendSysMsg(hostBox, `Joined #${cleanCh}`);
     };
 
     ws.onmessage = (ev) => {
@@ -2074,7 +2237,6 @@
     };
   });
 
-  const primaryBox = document.getElementById('chatMessagesPrimary');
   const btnPauseChat = document.getElementById('btnPauseChat');
   function setManualChatPause(paused) {
     state.manualPaused = paused;
@@ -2082,7 +2244,8 @@
     btnPauseChat.textContent = paused ? '▶' : '⏸';
     btnPauseChat.classList.toggle('active', paused);
     document.getElementById('pausePillPrimary').classList.toggle('show', paused);
-    if (!paused) primaryBox.scrollTop = primaryBox.scrollHeight;
+    const activeBox = getActivePrimaryBox();
+    if (!paused && activeBox) activeBox.scrollTop = activeBox.scrollHeight;
   }
   btnPauseChat.onclick = () => setManualChatPause(!state.manualPaused);
   document.getElementById('btnWatchChatChannel').onclick = () => {
@@ -2090,9 +2253,6 @@
     if (!ch) return;
     addToQueue({ id: ch, platform: 'twitch', channel: ch, displayName: ch, title: `${ch} Live`, category: 'Twitch', viewers: 'LIVE' }, true);
   };
-  primaryBox.addEventListener('mouseenter', () => { if (chatPrefs.pauseOnHover) state.primaryPaused = true; });
-  primaryBox.addEventListener('mouseleave', () => { if (!state.manualPaused && primaryBox.scrollHeight - primaryBox.scrollTop - primaryBox.clientHeight < 60) { state.primaryPaused = false; document.getElementById('pausePillPrimary').classList.remove('show'); } });
-  primaryBox.addEventListener('scroll', () => { if (state.manualPaused) return; const near = primaryBox.scrollHeight - primaryBox.scrollTop - primaryBox.clientHeight < 40; state.primaryPaused = !near; document.getElementById('pausePillPrimary').classList.toggle('show', !near); });
   document.getElementById('pausePillPrimary').onclick = () => setManualChatPause(false);
 
   // Floating Autocomplete (@user & Emotes) + Up/Down Command History
@@ -2166,6 +2326,7 @@
     state.pinnedChannels = state.pinnedChannels.filter(c => c !== channel); savePinnedChannels();
     const visible = getVisibleChatChannels();
     if (!visible.includes(state.activeChatChannel)) { state.activeChatChannel = visible[0] || ''; connectIrcPane('primary', state.activeChatChannel); }
+    pruneDisconnectedUnpinnedRooms();
     renderChatTabs();
   }
   function togglePinChannel(channel) { if (state.pinnedChannels.includes(channel)) unpinChatChannel(channel); else pinChatChannel(channel, false); }
@@ -2173,9 +2334,7 @@
   function renderChatTabs() {
     const bar = document.getElementById('chatterinoTabs');
     const isTheater = state.tab === 'theater';
-    const visible = isTheater
-      ? (state.currentItem?.platform === 'twitch' ? [state.currentItem.channel.toLowerCase()] : getVisibleChatChannels())
-      : getVisibleChatChannels();
+    const visible = getVisibleChatChannels();
 
     if (visible.length === 0) {
       bar.innerHTML = `<span style="font-size:11.5px;color:var(--faint);padding:0 6px;">${isTheater ? 'Play a Twitch stream for chat' : 'No channels — click + Add to pin'}</span>`;
@@ -2227,8 +2386,8 @@
   function sendChatMessage(which) {
     const isSec = which === 'secondary';
     const inp = document.getElementById(isSec ? 'chatInputSecondary' : 'chatInput');
-    const box = document.getElementById(isSec ? 'chatMessagesSecondary' : 'chatMessagesPrimary');
-    const ws = isSec ? secondaryWs : primaryWs;
+    const box = isSec ? document.getElementById('chatMessagesSecondary') : getActivePrimaryBox();
+    const ws = isSec ? secondaryWs : (primaryChatRooms.get((state.activeChatChannel || '').toLowerCase())?.ws || primaryWs);
     const chan = isSec ? state.secondaryChatChannel : state.activeChatChannel;
     const val = inp.value.trim();
     if (!val) return;
@@ -2823,6 +2982,22 @@
   }
 
   document.querySelectorAll('#fallbackPills .fb-btn').forEach(btn => { btn.onclick = () => { if (state.currentItem) { state.multiLayout = 1; document.querySelectorAll('.layout-switcher .lay-btn').forEach(b => b.classList.toggle('active', b.dataset.layout === '1')); mountSinglePlayer(state.currentItem, btn.dataset.engine); } }; });
+  document.getElementById('btnJumpLive').onclick = () => {
+    const hls = activeHlsInstances[0];
+    if (activeVideoEl) {
+      try {
+        if (hls && typeof hls.liveSyncPosition === 'number' && hls.liveSyncPosition > 0) {
+          activeVideoEl.currentTime = hls.liveSyncPosition;
+        } else if (activeVideoEl.buffered && activeVideoEl.buffered.length > 0) {
+          activeVideoEl.currentTime = activeVideoEl.buffered.end(activeVideoEl.buffered.length - 1);
+        }
+        activeVideoEl.play().catch(() => {});
+        showToast('Live Edge', 'Snapped to live stream');
+      } catch (_e) {}
+    } else if (state.currentItem) {
+      mountSinglePlayer(state.currentItem, state.activeEngine);
+    }
+  };
   document.getElementById('btnReloadPlayer').onclick = () => { if (state.multiLayout > 1) renderMultiView(); else if (state.currentItem) mountSinglePlayer(state.currentItem, state.activeEngine); };
   document.getElementById('btnCloseStream').onclick = closeCurrentStream;
   document.getElementById('btnNextQueue').onclick = playNextInQueue;
