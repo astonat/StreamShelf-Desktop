@@ -1217,6 +1217,27 @@
       const banner = document.getElementById('adShieldBanner');
       if (badge) badge.textContent = ev.active ? 'Ad Shield • Blocking Break' : 'Alt HLS • Live Ad-Filtered';
       if (banner) banner.classList.toggle('show', Boolean(ev.active));
+      if (activeVideoEl) {
+        if (ev.active) {
+          if (activeVideoEl.dataset.adMuted !== '1') {
+            activeVideoEl.dataset.prevMute = activeVideoEl.muted ? '1' : '0';
+            activeVideoEl.dataset.adMuted = '1';
+          }
+          activeVideoEl.muted = true;
+          activeVideoEl.style.opacity = '0';
+        } else {
+          if (activeVideoEl.dataset.adMuted === '1') {
+            activeVideoEl.muted = activeVideoEl.dataset.prevMute === '1';
+            delete activeVideoEl.dataset.adMuted;
+          }
+          activeVideoEl.style.opacity = '1';
+          try {
+            if (activeVideoEl.buffered && activeVideoEl.buffered.length > 0) {
+              activeVideoEl.currentTime = activeVideoEl.buffered.end(activeVideoEl.buffered.length - 1);
+            }
+          } catch (_e) {}
+        }
+      }
       updateEngineStatusBadge();
       if (ev.active) showToast('Ad Shield Active', 'Twitch ad stripped — holding for clean feed');
     });
