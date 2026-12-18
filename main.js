@@ -59,7 +59,14 @@ const AD_BLOCK_PATTERNS = [
   /outbrain\.com/i,
   /youtube\.com\/api\/stats\/qoe\?.*adformat=/i,
   /countess\.twitch\.tv/i,
-  /youtube\.com\/generate_204.*ad/i
+  /youtube\.com\/generate_204.*ad/i,
+  /googlevideo\.com\/videoplayback.*[?&](oad|adformat)=/i,
+  /youtube\.com\/api\/stats\/atr\?/i,
+  /youtube\.com\/youtubei\/v1\/log_event.*ad/i,
+  /googleads\.g\.doubleclick\.net/i,
+  /static\.doubleclick\.net/i,
+  /ad\.doubleclick\.net/i,
+  /s0\.2mdn\.net/i
 ];
 
 app.commandLine.appendSwitch('disable-blink-features', 'AutomationControlled');
@@ -328,6 +335,16 @@ function resolvePlaylistUrl(trimmed, baseUrl) {
   }
 }
 
+function findNextSegmentUrl(lines, extinfIndex) {
+  for (let j = extinfIndex + 1; j < lines.length; j++) {
+    const t = lines[j].trim();
+    if (!t) continue;
+    if (t.startsWith('#EXTINF')) return '';
+    if (!t.startsWith('#')) return t;
+  }
+  return '';
+}
+
 // Detect & genuinely strip ALL Twitch SSAI ad segments (fixes v1.5.1 leak where .ts lines inside inAdRange passed through!)
 function analyzeAndStripTwitchAds(m3u8Text, baseUrl = '') {
   const lines = m3u8Text.split('\n');
@@ -339,16 +356,30 @@ function analyzeAndStripTwitchAds(m3u8Text, baseUrl = '') {
   let adDetected = false;
   let keptSegments = 0;
 
+  const pushDiscontinuity = () => {
+    for (let k = out.length - 1; k >= 0; k--) {
+      const prev = out[k].trim();
+      if (!prev) continue;
+      if (prev === '#EXT-X-DISCONTINUITY') return;
+      break;
+    }
+    out.push('#EXT-X-DISCONTINUITY');
+  };
+
   // Quick check if the entire playlist contains Twitch SSAI ad markers
-  const hasAdMarkers = /stitched-ad|twitch-stitched-ad|twitch-ad|commercial|Amazon|midroll|preroll|ad-pod|X-TV-TWITCH-AD|#EXT-X-SCTE35-OUT/i.test(m3u8Text);
+  const hasAdMarkers = /stitched-ad|stitched_ad|twitch-stitched-ad|twitch-ad|commercial|Amazon|midroll|preroll|ad-pod|ad_pod|X-TV-TWITCH-AD|#EXT-X-SCTE35-OUT|SCTE35-OUT=/i.test(m3u8Text);
   if (!hasAdMarkers) {
-    if (!baseUrl) return { text: m3u8Text, adDetected: false, keptSegments: 10 };
+    let segCount = 0;
+    for (const line of lines) {
+      if (line.trim().startsWith('#EXTINF')) segCount++;
+    }
+    if (!baseUrl) return { text: m3u8Text, adDetected: false, keptSegments: segCount };
     const resolvedText = lines.map((line) => {
       const trimmed = line.trim();
       if (trimmed && !trimmed.startsWith('#')) return resolvePlaylistUrl(trimmed, baseUrl);
       return line;
     }).join('\n');
-    return { text: resolvedText, adDetected: false, keptSegments: 10 };
+    return { text: resolvedText, adDetected: false, keptSegments: segCount };
   }
 
   for (let i = 0; i < lines.length; i++) {
@@ -356,10 +387,19 @@ function analyzeAndStripTwitchAds(m3u8Text, baseUrl = '') {
     const trimmed = line.trim();
 
     if (trimmed.startsWith('#EXT-X-DATERANGE')) {
-      if (/stitched-ad|twitch-ad|commercial|midroll|preroll|ad-pod|X-TV-TWITCH-AD/i.test(trimmed)) {
+      if (/stitched-ad|stitched_ad|twitch-ad|commercial|midroll|preroll|ad-pod|ad_pod|X-TV-TWITCH-AD|SCTE35-OUT=/i.test(trimmed)) {
         adDetected = true;
         inDateRangeAd = true;
+        if (/SCTE35-OUT=/i.test(trimmed)) inScte35Ad = true;
         continue;
+      }
+      if (/SCTE35-IN=|CLASS="twitch-stream-source"/i.test(trimmed)) {
+        inScte35Ad = false;
+        inDateRangeAd = false;
+        if (justSkippedAd) {
+          pushDiscontinuity();
+          justSkippedAd = false;
+        }
       }
     }
     if (trimmed.startsWith('#EXT-X-SCTE35-OUT')) {
@@ -371,7 +411,7 @@ function analyzeAndStripTwitchAds(m3u8Text, baseUrl = '') {
       inScte35Ad = false;
       inDateRangeAd = false;
       if (justSkippedAd) {
-        out.push('#EXT-X-DISCONTINUITY');
+        pushDiscontinuity();
         justSkippedAd = false;
       }
       continue;
@@ -379,11 +419,11 @@ function analyzeAndStripTwitchAds(m3u8Text, baseUrl = '') {
 
     if (trimmed.startsWith('#EXTINF')) {
       // Detect ad segment either via EXTINF label (Amazon / stitched-ad / live-ad / |) OR active SCTE35/DATERANGE window
-      const isTaggedAd = /Amazon|stitched-ad|live-ad|midroll|preroll|ad-pod|\|.*ad/i.test(trimmed);
+      const isTaggedAd = /Amazon|stitched-ad|stitched_ad|live-ad|midroll|preroll|ad-pod|ad_pod|\|.*ad/i.test(trimmed);
       const isCleanLiveExtinf = /^#EXTINF:[0-9.]+,\s*live\s*$/i.test(trimmed);
-      const nextLine = (lines[i + 1] || '').trim();
-      const nextUrlIsAd = /stitched|amazon|ad_|_ad\b|commercial/i.test(nextLine);
-      if (inDateRangeAd && !inScte35Ad && !isTaggedAd && !nextUrlIsAd && (isCleanLiveExtinf || nextLine)) {
+      const nextUrl = findNextSegmentUrl(lines, i);
+      const nextUrlIsAd = /stitched|amazon|ad_|_ad\b|commercial/i.test(nextUrl);
+      if (inDateRangeAd && !inScte35Ad && !isTaggedAd && !nextUrlIsAd && isCleanLiveExtinf) {
         inDateRangeAd = false;
       }
       if (isTaggedAd || nextUrlIsAd || inScte35Ad || inDateRangeAd) {
@@ -393,7 +433,7 @@ function analyzeAndStripTwitchAds(m3u8Text, baseUrl = '') {
         continue;
       }
       if (justSkippedAd) {
-        out.push('#EXT-X-DISCONTINUITY');
+        pushDiscontinuity();
         justSkippedAd = false;
       }
       keptSegments++;
@@ -413,7 +453,7 @@ function analyzeAndStripTwitchAds(m3u8Text, baseUrl = '') {
     }
 
     // Strip prefetch ad segments
-    if (trimmed.startsWith('#EXT-X-TWITCH-PREFETCH') && /stitched|amazon|commercial|ad-pod/i.test(trimmed)) {
+    if (trimmed.startsWith('#EXT-X-TWITCH-PREFETCH') && /stitched|amazon|commercial|ad-pod|ad_pod/i.test(trimmed)) {
       adDetected = true;
       continue;
     }
@@ -1498,7 +1538,8 @@ ipcMain.handle('net:test-adblock', () => {
   const testUrls = [
     'https://pubads.g.doubleclick.net/gampad/ads',
     'https://edge.ads.twitch.tv/ad',
-    'https://www.youtube.com/pagead/adview'
+    'https://www.youtube.com/pagead/adview',
+    'https://rr1---sn-example.googlevideo.com/videoplayback?expire=1&oad=1'
   ];
   const patternCheck = testUrls.every((u) => AD_BLOCK_PATTERNS.some((rx) => rx.test(u)));
   const sampleM3u8 = [
@@ -1509,12 +1550,25 @@ ipcMain.handle('net:test-adblock', () => {
     '#EXTINF:2.000,live',
     'https://cdn.example.com/live_seg.ts'
   ].join('\n');
+  const sampleUntaggedDateRange = [
+    '#EXTM3U',
+    '#EXT-X-DATERANGE:ID="ad-2",CLASS="twitch-stitched-ad"',
+    '#EXTINF:2.000,',
+    'https://cdn.example.com/seg_01.ts',
+    '#EXTINF:2.000,live',
+    'https://cdn.example.com/live_02.ts'
+  ].join('\n');
   const stripped = analyzeAndStripTwitchAds(sampleM3u8);
+  const strippedUntagged = analyzeAndStripTwitchAds(sampleUntaggedDateRange);
   const hlsStripCheck = Boolean(
     stripped.adDetected &&
     stripped.keptSegments === 1 &&
     !stripped.text.includes('ad_seg.ts') &&
-    stripped.text.includes('live_seg.ts')
+    stripped.text.includes('live_seg.ts') &&
+    strippedUntagged.adDetected &&
+    strippedUntagged.keptSegments === 1 &&
+    !strippedUntagged.text.includes('seg_01.ts') &&
+    strippedUntagged.text.includes('live_02.ts')
   );
   return {
     ok: patternCheck && hlsStripCheck,
